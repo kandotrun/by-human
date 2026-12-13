@@ -25,7 +25,7 @@ const TASK = /^\[([ xX])\](?:[ \t]+|$)/;
 // A list item or quote marker at a sticky position, stripped before tracking blocks.
 const CONTAINER_MARKER = /(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|>[ \t]?/y;
 // Characters that end a bare URL: whitespace, markup and CJK punctuation.
-const URL_STOP = new Set([..."<>\"'`、。，．！？：；「」『』（）【】〈〉《》〔〕［］｛｝…‥・　"]);
+const URL_STOP = new Set([..."<>\"'`、。，．！？：；「」『』（）【】〈〉《》〔〕［］｛｝…‥・“”‘’　"]);
 const URL_TRAILING = new Set([..."?!.,:;*_~'\")]}"]);
 
 export function renderMarkdown(source, doc = document) {
