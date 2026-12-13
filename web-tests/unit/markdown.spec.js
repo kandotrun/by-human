@@ -120,6 +120,8 @@ test('links allow only web and mail addresses', async ({ page }) => {
 });
 
 test('smart quotes and following prose stay outside a bare URL', async ({ page }) => {
+  const possessive = 'https://example.com/Ben’s';
+  expect(await html(page, possessive)).toBe('<p>' + link(possessive, possessive) + '</p>');
   const url = 'https://example.com/docs/start';
   const anchor = link(url, url);
   expect(await html(page, '“' + url + '”を開く')).toBe('<p>“' + anchor + '”を開く</p>');
