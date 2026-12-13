@@ -1,50 +1,35 @@
-# Welcome to your Expo app 👋
+# By Human mobile prototype
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+This directory holds the earlier Expo experiment. The Rust server and its web client run independently. To work on the live web client, follow the [repository guide](../README.md).
 
-## Get started
+## Prerequisites
 
-1. Install dependencies
+The prototype now uses Expo SDK 58, React Native 0.88 and React 19.3. The upgrade from SDK 52 raises the development and device minimums for this directory only.
 
-   ```bash
-   npm install
-   ```
+- Use Node.js 22.13 or later in the 22.x line, 24.3 or later in the 24.x line, or 26 or newer. Use the npm version included with Node.
+- For iOS, use iOS 16.4 or newer. Local native builds require macOS with Xcode 26.4 or newer.
+- For Android, use Android 7 or newer. Install Android SDK Platform 37 for local native builds.
 
-2. Start the app
+See the [Expo SDK compatibility table](https://docs.expo.dev/versions/latest/) for the platform requirements.
 
-   ```bash
-    npx expo start
-   ```
+## Run locally
 
-In the output, you'll find options to open the app in a
+From this directory, install the locked packages and start the browser preview.
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```sh
+npm ci
+npm run web
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Open **Explore**, expand a section, then return to **Home**. For a device or simulator, use `npm start` and a client compatible with SDK 58. The routes are under `app/`.
 
-## Learn more
+## Verify the prototype
 
-To learn more about developing your project with Expo, look at the following resources:
+```sh
+npx expo install --check
+npx tsc --noEmit
+npx jest --runInBand
+npx expo export --platform all
+```
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Exporting creates local JavaScript bundles for Android, iOS and the web. Native installation and distribution are separate steps.
