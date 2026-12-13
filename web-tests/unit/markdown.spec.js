@@ -119,6 +119,15 @@ test('links allow only web and mail addresses', async ({ page }) => {
   expect(await html(page, '[例](http:example.com) と <https:example.com>')).toBe('<p>例 と &lt;https:example.com&gt;</p>');
 });
 
+test('smart quotes and following prose stay outside a bare URL', async ({ page }) => {
+  const possessive = 'https://example.com/Ben’s';
+  expect(await html(page, possessive)).toBe('<p>' + link(possessive, possessive) + '</p>');
+  const url = 'https://example.com/docs/start';
+  const anchor = link(url, url);
+  expect(await html(page, '“' + url + '”を開く')).toBe('<p>“' + anchor + '”を開く</p>');
+  expect(await html(page, '‘' + url + '’ and text')).toBe('<p>‘' + anchor + '’ and text</p>');
+});
+
 test('code paths, fences in lists, URLs in emphasis and table escapes', async ({ page }) => {
   expect(await html(page, '`C:\\`')).toBe('<p><code>C:\\</code></p>');
   expect(await html(page, '- item\n  ```\n  code\n  ```\nOutdented prose')).toBe('<ul><li>item' + code('', 'code') + '</li></ul><p>Outdented prose</p>');
