@@ -582,7 +582,9 @@ function bareUrlEnd(text, start) {
   // A URL wrapped in * or ~ emphasis (**https://...**) ends at that delimiter.
   // Underscores are common in paths, so an `_` wrapper is left to the
   // trailing-punctuation trim below.
-  const wrapper = "*~".includes(text[start - 1] ?? "") ? text[start - 1] : "";
+  // Only paired quotes delimit the link. A bare path can contain an apostrophe.
+  const before = text[start - 1];
+  const wrapper = before === "‘" ? "’" : before === "“" ? "”" : "*~".includes(before ?? "") ? before : "";
   let end = start + head.indexOf("//") + 2;
   // The host is ASCII, so Japanese text or markup right after it is not part of it.
   while (end < text.length && AUTHORITY.test(text[end])) end += 1;
