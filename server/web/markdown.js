@@ -592,17 +592,27 @@ function bareUrlEnd(text, start) {
   // linear. One that is valid only without trailing punctuation (`:8443.` or
   // `]`) can link on its own, never with a path.
   if (!safeHref(text.slice(start, end))) {
+    // Strip surrounding punctuation without eating an IPv6 literal's own
+    // closing bracket. The caller validates the resulting URL with safeHref.
+    const authority = text.slice(start, end);
+    const open = authority.lastIndexOf("@") + 1 || head.indexOf("//") + 2;
+    const close = authority[open] === "[" ? authority.indexOf("]", open) : -1;
+    const minimum = start + close + 1;
     let host = end;
-    while (host > start && URL_TRAILING.has(text[host - 1])) host -= 1;
+    while (host > minimum && URL_TRAILING.has(text[host - 1])) host -= 1;
     return host < end ? host : 0;
   }
   let opens = 0;
   let closes = 0;
+  let bracketBalance = 0;
+  const authorityEnd = end;
   if ("/?#".includes(text[end] ?? " ")) {
     // Controls end the URL too, since safeHref would reject them after a full scan.
     while (end < text.length && !URL_STOP.has(text[end]) && !WHITESPACE.test(text[end]) && text[end] !== wrapper && text.charCodeAt(end) > 0x1f && text.charCodeAt(end) !== 0x7f) {
       if (text[end] === "(") opens += 1;
       else if (text[end] === ")") closes += 1;
+      else if (text[end] === "[") bracketBalance += 1;
+      else if (text[end] === "]") bracketBalance -= 1;
       end += 1;
     }
   }
@@ -610,6 +620,10 @@ function bareUrlEnd(text, start) {
     if (text[end - 1] === ")") {
       if (closes <= opens) break;
       closes -= 1;
+    } else if (text[end - 1] === "]") {
+      // Keep balanced query brackets and the closing bracket of an IPv6 host.
+      if (end === authorityEnd || bracketBalance >= 0) break;
+      bracketBalance += 1;
     }
     end -= 1;
   }
