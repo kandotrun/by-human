@@ -119,6 +119,14 @@ test('links allow only web and mail addresses', async ({ page }) => {
   expect(await html(page, '[例](http:example.com) と <https:example.com>')).toBe('<p>例 と &lt;https:example.com&gt;</p>');
 });
 
+test('bare links keep balanced query brackets and leave surrounding brackets outside', async ({ page }) => {
+  const url = 'https://example.com/search?tag[]=red&filter[active]';
+  const escaped = url.replace('&', '&amp;');
+  const host = 'https://[2001:db8::1]';
+  expect(await html(page, host)).toBe(`<p>${link(host, host)}</p>`);
+  expect(await html(page, '[' + url + ']')).toBe(`<p>[${link(escaped, escaped)}]</p>`);
+});
+
 test('smart quotes and following prose stay outside a bare URL', async ({ page }) => {
   const possessive = 'https://example.com/Ben’s';
   expect(await html(page, possessive)).toBe('<p>' + link(possessive, possessive) + '</p>');

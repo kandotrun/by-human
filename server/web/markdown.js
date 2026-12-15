@@ -598,11 +598,15 @@ function bareUrlEnd(text, start) {
   }
   let opens = 0;
   let closes = 0;
+  let bracketBalance = 0;
+  const authorityEnd = end;
   if ("/?#".includes(text[end] ?? " ")) {
     // Controls end the URL too, since safeHref would reject them after a full scan.
     while (end < text.length && !URL_STOP.has(text[end]) && !WHITESPACE.test(text[end]) && text[end] !== wrapper && text.charCodeAt(end) > 0x1f && text.charCodeAt(end) !== 0x7f) {
       if (text[end] === "(") opens += 1;
       else if (text[end] === ")") closes += 1;
+      else if (text[end] === "[") bracketBalance += 1;
+      else if (text[end] === "]") bracketBalance -= 1;
       end += 1;
     }
   }
@@ -610,6 +614,10 @@ function bareUrlEnd(text, start) {
     if (text[end - 1] === ")") {
       if (closes <= opens) break;
       closes -= 1;
+    } else if (text[end - 1] === "]") {
+      // Keep balanced query brackets and the closing bracket of an IPv6 host.
+      if (end === authorityEnd || bracketBalance >= 0) break;
+      bracketBalance += 1;
     }
     end -= 1;
   }
