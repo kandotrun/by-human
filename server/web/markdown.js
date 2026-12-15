@@ -592,8 +592,14 @@ function bareUrlEnd(text, start) {
   // linear. One that is valid only without trailing punctuation (`:8443.` or
   // `]`) can link on its own, never with a path.
   if (!safeHref(text.slice(start, end))) {
+    // Strip surrounding punctuation without eating an IPv6 literal's own
+    // closing bracket. The caller validates the resulting URL with safeHref.
+    const authority = text.slice(start, end);
+    const open = authority.lastIndexOf("@") + 1 || head.indexOf("//") + 2;
+    const close = authority[open] === "[" ? authority.indexOf("]", open) : -1;
+    const minimum = start + close + 1;
     let host = end;
-    while (host > start && URL_TRAILING.has(text[host - 1])) host -= 1;
+    while (host > minimum && URL_TRAILING.has(text[host - 1])) host -= 1;
     return host < end ? host : 0;
   }
   let opens = 0;
