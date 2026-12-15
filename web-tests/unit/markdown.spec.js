@@ -124,6 +124,8 @@ test('bare links keep balanced query brackets and leave surrounding brackets out
   const escaped = url.replace('&', '&amp;');
   const host = 'https://[2001:db8::1]';
   expect(await html(page, host)).toBe(`<p>${link(host, host)}</p>`);
+  expect(await html(page, host + '.')).toBe(`<p>${link(host, host)}.</p>`);
+  expect(await html(page, '[' + host + ']')).toBe(`<p>[${link(host, host)}]</p>`);
   expect(await html(page, '[' + url + ']')).toBe(`<p>[${link(escaped, escaped)}]</p>`);
 });
 
