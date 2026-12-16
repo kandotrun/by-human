@@ -31,6 +31,10 @@ test('paragraphs keep single newlines as visible line breaks', async ({ page }) 
   expect(await html(page, '\r\n前後の空行\r\n\r\n')).toBe('<p>前後の空行</p>');
 });
 
+test('lone carriage returns separate chat lines and paragraphs', async ({ page }) => {
+  expect(await html(page, 'one\rtwo\r\rthree')).toBe('<p>one<br>two</p><p>three</p>');
+});
+
 test('ATX headings need a space and drop closing hashes', async ({ page }) => {
   expect(await html(page, '# 見出し1\n### 見出し3 ###\n#タグ')).toBe('<h1>見出し1</h1><h3>見出し3</h3><p>#タグ</p>');
 });
