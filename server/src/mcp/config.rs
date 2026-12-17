@@ -115,7 +115,9 @@ impl McpConfig {
                 } => {
                     if !command.is_absolute()
                         || command.as_os_str().as_encoded_bytes().contains(&0)
-                        || cwd.as_ref().is_some_and(|path| !path.is_absolute())
+                        || cwd.as_ref().is_some_and(|path| {
+                            !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)
+                        })
                         || args.len() > 64
                         || args
                             .iter()
@@ -240,5 +242,22 @@ mod tests {
         let mut value = config();
         value["servers"][0]["timeout_seconds"] = json!(0);
         assert!(!accepts(value));
+    }
+
+    #[test]
+    fn stdio_cwd_must_be_absolute_and_contain_no_nul_bytes() {
+        let mut valid = config();
+        valid["servers"][0]["transport"]["cwd"] = json!("/tmp/mcp-workdir");
+        assert!(accepts(valid));
+
+        for invalid_cwd in ["relative/path", "/tmp/private-workdir\0suffix"] {
+            let mut value = config();
+            value["servers"][0]["transport"]["cwd"] = json!(invalid_cwd);
+            let error = McpConfig::from_json(&serde_json::to_vec(&value).unwrap())
+                .err()
+                .expect("invalid stdio cwd should be rejected")
+                .to_string();
+            assert!(!error.contains("private-workdir"));
+        }
     }
 }
