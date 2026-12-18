@@ -133,6 +133,9 @@ impl McpConfig {
                     url,
                     bearer_token_env,
                 } => {
+                    if url.chars().any(char::is_control) {
+                        return Err(config_error());
+                    }
                     let url = reqwest::Url::parse(url).map_err(|_| config_error())?;
                     let loopback = url
                         .host_str()
@@ -218,6 +221,9 @@ mod tests {
     fn http_allows_https_and_literal_loopback_only() {
         for (url, expected) in [
             ("https://tools.example/mcp", true),
+            ("https://tools.\nexample/mcp", false),
+            ("https://tools.example/mcp\0", false),
+            ("https://tools.example/a%20b", true),
             ("http://127.0.0.1:1234/mcp", true),
             ("http://[::1]:1234/mcp", true),
             ("http://localhost/mcp", false),
