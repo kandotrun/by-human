@@ -80,7 +80,7 @@ impl Config {
             .cloned()
             .unwrap_or_else(|| "gpt-6.2-sol".to_owned());
         anyhow::ensure!(
-            !model.trim().is_empty() && model.len() <= 128,
+            !model.is_empty() && model.len() <= 128 && !model.contains(char::is_whitespace),
             "OPENAI_MODEL must be a model identifier"
         );
         let public_origin = match values.get("BY_HUMAN_PUBLIC_ORIGIN").map(String::as_str) {
@@ -162,6 +162,15 @@ mod tests {
         assert_eq!(Config::from_values(&input).unwrap().model, "gpt-6.2-sol");
         input.insert("OPENAI_MODEL".into(), "another-model".into());
         assert_eq!(Config::from_values(&input).unwrap().model, "another-model");
+    }
+
+    #[test]
+    fn rejects_whitespace_inside_or_around_the_model_identifier() {
+        for model in [" model", "model ", "model name", "model\nname"] {
+            let mut config = values();
+            config.insert("OPENAI_MODEL".into(), model.into());
+            assert!(Config::from_values(&config).is_err());
+        }
     }
 
     #[test]
