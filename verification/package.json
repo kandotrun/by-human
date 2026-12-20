@@ -1,0 +1,11 @@
+{
+  "name": "by-human-verification",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node check.ts"
+  },
+  "devDependencies": {
+    "tla": "0.0.23"
+  }
+}
