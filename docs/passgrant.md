@@ -63,7 +63,7 @@ and fresh code. A browser session alone cannot replace the credential.
 To return to allowlist-only execution, remove the entire `passgrant` property
 and restart. This removes the additional protection.
 
-The integration uses the [passgrant Rust core](https://github.com/kandotrun/passgrant/tree/cca8cd1870ac84b6ec7c05e3e3bc3997c251a554)
+The integration uses the [passgrant Rust core](https://github.com/kandotrun/passgrant/tree/0579116218a56896693249c6b59b0604b33cab01)
 inside by-human. It verifies a depth-zero mandate, a local DPoP proof and,
 where required, a single-use approval bound to the run, call, server, tool
 and parsed arguments. It exposes no public passgrant relay and sends no

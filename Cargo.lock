@@ -1966,8 +1966,8 @@ dependencies = [
 
 [[package]]
 name = "passgrant-core"
-version = "0.1.0"
-source = "git+https://github.com/kandotrun/passgrant?rev=cca8cd1870ac84b6ec7c05e3e3bc3997c251a554#cca8cd1870ac84b6ec7c05e3e3bc3997c251a554"
+version = "0.1.1"
+source = "git+https://github.com/kandotrun/passgrant?rev=0579116218a56896693249c6b59b0604b33cab01#0579116218a56896693249c6b59b0604b33cab01"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
