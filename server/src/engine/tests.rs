@@ -173,7 +173,17 @@ async fn refreshed_token_preserves_plan_wire_options_and_original_provider() {
     ])
     .await;
     let original = fixture.provider(AuthMode::ChatGptPlan);
-    assert!(original.with_access_token("  ").is_err());
+    for invalid in ["  ", "tok\n", "tok\r\n", "tok space", "tok\0", "秘密"] {
+        assert!(
+            original.with_access_token(invalid).is_err(),
+            "invalid access token should be rejected: {invalid:?}"
+        );
+        assert!(
+            OpenAIProvider::new(ProviderConfig::new("fixture-model".into(), invalid.into()))
+                .is_err(),
+            "invalid api key should be rejected: {invalid:?}"
+        );
+    }
     let refreshed = original.with_access_token("fixture-refreshed").unwrap();
     let sink = Sink::default();
     let cancel = CancellationToken::new();
