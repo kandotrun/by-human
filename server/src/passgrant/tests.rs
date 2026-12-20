@@ -312,3 +312,22 @@ async fn expired_or_abandoned_wait_cannot_be_decided() {
         assert!(f.gate.command(command).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn initial_publication_is_atomic_and_never_replaces_the_owner() {
+    let f = Fixture::new();
+    let owner = f.gate.directory.join("owner.json");
+    let saved = fs::read(&owner).unwrap();
+    let mut credential = f
+        .gate
+        .state
+        .lock()
+        .await
+        .credentials
+        .get_credential("test")
+        .unwrap();
+    credential.credential_id = "other".into();
+    assert!(f.gate.publish_owner(&credential, true).is_err());
+    assert_eq!(fs::read(owner).unwrap(), saved);
+    assert_eq!(fs::read_dir(&f.gate.directory).unwrap().count(), 1);
+}

@@ -77,7 +77,9 @@ cancel execution. Event names include `run.queued`, `run.running`, `model_starte
 `text_delta`, `tool.started`, `tool.completed`, `model.usage` and `run.finished`.
 With passgrant enabled, browser session status includes `passgrant_origin`.
 The `mcp.authorizing` event has an empty object payload and precedes a protected
-MCP dispatch reservation. A denied call ends with `MCP_NOT_AUTHORIZED`.
+MCP dispatch reservation. If the grant expires during the commit,
+`mcp.not_sent` records the abandoned call ID and the unsent reservation is
+removed. A denied call ends with `MCP_NOT_AUTHORIZED`.
 The `text_delta` payload contains `{"delta":"..."}`. `tool.started` contains
 `{"call_id":"...","name":"..."}` and `tool.completed` contains `{"call_id":"..."}`.
 OpenAI's hosted web search reports the same two events: `tool.started` carries

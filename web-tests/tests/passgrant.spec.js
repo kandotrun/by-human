@@ -28,7 +28,25 @@ test('owner delegates and approves exactly the displayed MCP operation', async (
   await page.locator('#server-token').fill('by-human-web-contract-test-token-2026');
   await click('ログイン');
   await page.locator('#new-chat').click();
+  await expect(page.locator('#mcp-settings')).toBeVisible();
+  let release;
+  const delay = new Promise(resolve => { release = resolve; });
+  let started;
+  const held = new Promise(resolve => { started = resolve; });
+  await page.route('**/v1/passgrant', async route => {
+    const response = await route.fetch();
+    started();
+    await delay;
+    await route.fulfill({ response });
+  }, { times: 1 });
   await click('MCP');
+  await held;
+  await page.locator('#mcp-close').click();
+  await click('MCP');
+  await expect(page.getByLabel('登録コード')).toBeVisible();
+  const late = page.waitForResponse('**/v1/passgrant');
+  release();
+  await late;
   await page.getByLabel('登録コード').fill('a'.repeat(64));
   await click('パスキーを登録');
   const select = page.locator('#mcp-content select');

@@ -136,10 +136,28 @@ impl Gate {
             .credentials
             .get_credential(state.credential_id.as_deref().context("owner")?)
             .context("owner")?;
+        self.publish_owner(&credential, false)
+    }
+
+    fn publish_owner(&self, credential: &pg::StoredCredential, initial: bool) -> Result<()> {
+        let bytes = serde_json::to_vec(&(&self.origin, credential))?;
         let tmp = self.directory.join(format!("{}.tmp", Uuid::new_v4()));
-        fs::File::create_new(&tmp)?.write_all(&serde_json::to_vec(&(&self.origin, credential))?)?;
-        fs::rename(tmp, self.directory.join("owner.json"))?;
-        Ok(())
+        let owner = self.directory.join("owner.json");
+        let mut file = fs::File::create_new(&tmp)?;
+        let result = (|| {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            // The first registration must never replace an existing owner.
+            if initial {
+                fs::hard_link(&tmp, owner)
+            } else {
+                fs::rename(&tmp, owner)
+            }
+        })();
+        if initial || result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        Ok(result?)
     }
 
     fn verify(
@@ -251,11 +269,12 @@ impl Gate {
                     created_at: now(),
                     last_used_at: None,
                 };
-                fs::File::create_new(self.directory.join("owner.json"))?
-                    .write_all(&serde_json::to_vec(&(&self.origin, &registered))?)?;
-                fs::remove_file(self.directory.join("register.code"))?;
+                self.publish_owner(&registered, true)?;
                 state.credential_id = Some(registered.credential_id.clone());
                 state.credentials.save_credential(registered);
+                if fs::remove_file(self.directory.join("register.code")).is_err() {
+                    eprintln!("by-human: owner registered, remove the unused register.code file");
+                }
             }
             Command::Propose {
                 scopes,
