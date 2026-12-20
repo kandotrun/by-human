@@ -42,6 +42,11 @@ fn definitions() -> Value {
         },
         "annotations": {"readOnlyHint": true},
     })];
+    tools.push(json!({
+        "name":"preview_note", "description":"Preview a synthetic note.",
+        "inputSchema":{"type":"object","properties":{"number":{"type":"integer"},"text":{"type":"string"}},
+            "required":["number","text"],"additionalProperties":false}
+    }));
     for name in ["fail_note", "hang_note", "tool_not_allowed"] {
         tools.push(json!({
             "name": name,
@@ -93,6 +98,16 @@ fn main() {
             "ping" => json!({}),
             "tools/list" => definitions(),
             "tools/call" => match tool {
+                Some("preview_note") => {
+                    if let Some(path) = &path {
+                        std::fs::write(
+                            path.with_extension("args"),
+                            serde_json::to_string_pretty(&request["params"]["arguments"]).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    json!({"content":[{"type":"text","text":"previewed"}],"isError":false})
+                }
                 Some("echo_note") => {
                     let output = json!({
                         "echo": request["params"]["arguments"]["text"],

@@ -872,6 +872,21 @@ impl Store {
         name: &str,
         arguments: Value,
     ) -> Result<()> {
+        self.reserve_tool(id, owner_id, call_id, name, arguments, None)
+            .await
+    }
+
+    /// As before_tool, with an optional absolute Unix deadline. A call denied
+    /// after the commit is recorded as unsent and must never be dispatched.
+    pub async fn reserve_tool(
+        &self,
+        id: Uuid,
+        owner_id: Uuid,
+        call_id: &str,
+        name: &str,
+        arguments: Value,
+        deadline: Option<i64>,
+    ) -> Result<()> {
         if call_id.is_empty() || call_id.len() > 256 || name.is_empty() || name.len() > 128 {
             return Err(StoreError::InvalidInput("invalid tool identity"));
         }
@@ -883,6 +898,9 @@ impl Store {
         self.assert_owner(owner_id)?;
         let mut tx = connection.begin().await?;
         validate_running(&lock_run(&mut tx, id).await?, owner_id, false)?;
+        if deadline.is_some_and(|d| d <= Utc::now().timestamp()) {
+            return Err(StoreError::Cancelled);
+        }
         let inserted = sqlx::query("INSERT INTO tool_executions (run_id, call_id, name, arguments, status) VALUES ($1, $2, $3, $4, 'started') ON CONFLICT (run_id, call_id) DO NOTHING")
             .bind(id).bind(call_id).bind(name).bind(&arguments).execute(&mut *tx).await?;
         if inserted.rows_affected() != 1 {
@@ -898,6 +916,25 @@ impl Store {
         )
         .await?;
         tx.commit().await?;
+        // INSERT, event persistence and even COMMIT can block. Only this
+        // caller owns the new reservation, and it has not sent anything yet.
+        if deadline.is_some_and(|d| d <= Utc::now().timestamp()) {
+            let mut tx = connection.begin().await?;
+            validate_running(&lock_run(&mut tx, id).await?, owner_id, true)?;
+            let removed = sqlx::query(
+                "DELETE FROM tool_executions WHERE run_id=$1 AND call_id=$2 AND status='started'",
+            )
+            .bind(id)
+            .bind(call_id)
+            .execute(&mut *tx)
+            .await?;
+            if removed.rows_affected() != 1 {
+                return Err(StoreError::Conflict("missing dispatch reservation"));
+            }
+            append_system_event(&mut tx, id, "mcp.not_sent", json!({"call_id":call_id})).await?;
+            tx.commit().await?;
+            return Err(StoreError::Cancelled);
+        }
         Ok(())
     }
 
@@ -965,15 +1002,19 @@ impl Store {
         validate_running(&run, owner_id, true)?;
         let unknown_tool: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tool_executions WHERE run_id = $1 AND status != 'completed')")
             .bind(id).fetch_one(&mut *tx).await?;
+        let timed_out_wait = completion.status == RunStatus::Uncertain
+            && interrupted_before_dispatch(&mut tx, id).await?;
         let status = if unknown_tool {
             RunStatus::Uncertain
-        } else if run.cancel_requested {
+        } else if run.cancel_requested || timed_out_wait {
             RunStatus::Cancelled
         } else {
             completion.status
         };
         let error_code = if unknown_tool {
             Some("TOOL_OUTCOME_UNKNOWN".to_owned())
+        } else if timed_out_wait {
+            Some("APPROVAL_INTERRUPTED".to_owned())
         } else {
             completion.error_code
         };
@@ -998,16 +1039,25 @@ impl Store {
         let mut connection = guard.connection.lock().await;
         self.assert_owner(guard.owner_id)?;
         let mut tx = connection.begin().await?;
-        let ids: Vec<Uuid> = sqlx::query_scalar("UPDATE runs SET status = 'uncertain', error_code = 'INTERRUPTED', finished_at = clock_timestamp() WHERE status = 'running' RETURNING id")
-            .fetch_all(&mut *tx).await?;
+        let ids: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM runs WHERE status='running' FOR UPDATE")
+                .fetch_all(&mut *tx)
+                .await?;
         for id in &ids {
             sqlx::query("UPDATE tool_executions SET status = 'uncertain' WHERE run_id = $1 AND status = 'started'")
                 .bind(id).execute(&mut *tx).await?;
+            let status = if interrupted_before_dispatch(&mut tx, *id).await? {
+                RunStatus::Cancelled
+            } else {
+                RunStatus::Uncertain
+            };
+            sqlx::query("UPDATE runs SET status=$2, error_code='INTERRUPTED', finished_at=clock_timestamp() WHERE id=$1")
+                .bind(id).bind(status).execute(&mut *tx).await?;
             append_system_event(
                 &mut tx,
                 *id,
                 "run.finished",
-                json!({"status": "uncertain", "error_code": "INTERRUPTED"}),
+                json!({"status":status,"error_code":"INTERRUPTED"}),
             )
             .await?;
         }
@@ -1180,6 +1230,21 @@ async fn lock_run(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Run> {
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(StoreError::NotFound)
+}
+
+// tool.started commits with the intent. Only a Stop request can intervene
+// during an approval wait. Keep review available for an earlier receipt
+// in the same run even if the current operation has not been sent.
+async fn interrupted_before_dispatch(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT kind IN ('mcp.authorizing','mcp.not_sent')
+             AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE run_id=$1) FROM run_events
+        WHERE run_id=$1 AND kind!='run.cancel_requested' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(false))
 }
 
 async fn append_system_event(

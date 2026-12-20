@@ -1670,3 +1670,168 @@ async fn search_validates_queries_and_reports_truncation_in_list_order() {
     assert_ne!(ids[1], second.id);
     f.cleanup().await;
 }
+
+#[tokio::test]
+async fn interrupted_approval_never_replays_or_requires_receipt_review() {
+    let f = Fixture::new().await;
+    let owner = f.store.acquire_owner().await.unwrap();
+    let mut waiting = vec![];
+    for stop in [false, true] {
+        let conversation = f.store.create_conversation("waiting").await.unwrap();
+        let run = f
+            .store
+            .enqueue(conversation.id, "request", "preview")
+            .await
+            .unwrap()
+            .run;
+        f.store.claim_next(owner.owner_id()).await.unwrap().unwrap();
+        f.store
+            .append_event(run.id, owner.owner_id(), "mcp.authorizing", json!({}))
+            .await
+            .unwrap();
+        if stop {
+            f.store.request_cancel(run.id).await.unwrap();
+        }
+        waiting.push(run.id);
+    }
+    owner.release().await.unwrap();
+    let mut next = f.store.acquire_owner().await.unwrap();
+    assert_eq!(f.store.recover_interrupted(&mut next).await.unwrap(), 2);
+    assert!(f.store.claim_next(next.owner_id()).await.unwrap().is_none());
+    for id in waiting {
+        assert_eq!(
+            f.store.get_run(id).await.unwrap().status,
+            RunStatus::Cancelled
+        );
+        assert!(f.store.list_tools(id).await.unwrap().is_empty());
+    }
+    next.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn engine_timeout_before_mcp_reservation_has_no_uncertain_receipt() {
+    let f = Fixture::new().await;
+    let owner = f.store.acquire_owner().await.unwrap();
+    let conversation = f.store.create_conversation("waiting").await.unwrap();
+    let run = f
+        .store
+        .enqueue(conversation.id, "wait", "preview")
+        .await
+        .unwrap()
+        .run;
+    f.store.claim_next(owner.owner_id()).await.unwrap().unwrap();
+    f.store
+        .append_event(run.id, owner.owner_id(), "mcp.authorizing", json!({}))
+        .await
+        .unwrap();
+    let finished = f
+        .store
+        .finish(
+            run.id,
+            owner.owner_id(),
+            RunCompletion {
+                status: RunStatus::Uncertain,
+                output_items: vec![],
+                output_text: String::new(),
+                error_code: Some("PERSISTENCE_UNCERTAIN".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(finished.status, RunStatus::Cancelled);
+    assert_eq!(finished.error_code.as_deref(), Some("APPROVAL_INTERRUPTED"));
+    assert!(f.store.list_tools(run.id).await.unwrap().is_empty());
+    owner.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn deadline_during_commit_cancels_unsent_reservation() {
+    let f = Fixture::new().await;
+    let owner = f.store.acquire_owner().await.unwrap();
+    let conversation = f.store.create_conversation("deadline").await.unwrap();
+    let run = f
+        .store
+        .enqueue(conversation.id, "call", "preview")
+        .await
+        .unwrap()
+        .run;
+    f.store.claim_next(owner.owner_id()).await.unwrap().unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION delay_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN PERFORM pg_sleep(2.1); RETURN NEW; END; $$;
+         CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON tool_executions
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION delay_commit();",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let deadline = chrono::Utc::now().timestamp() + 2;
+    assert_eq!(
+        f.store
+            .reserve_tool(
+                run.id,
+                owner.owner_id(),
+                "call",
+                "preview",
+                json!({}),
+                Some(deadline)
+            )
+            .await,
+        Err(StoreError::Cancelled)
+    );
+    assert!(f.store.list_tools(run.id).await.unwrap().is_empty());
+    assert_eq!(
+        f.store
+            .list_events(run.id, 0, 20)
+            .await
+            .unwrap()
+            .last()
+            .unwrap()
+            .kind,
+        "mcp.not_sent"
+    );
+    owner.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn restart_while_waiting_preserves_review_of_prior_receipt() {
+    let f = Fixture::new().await;
+    let owner = f.store.acquire_owner().await.unwrap();
+    let conversation = f.store.create_conversation("two calls").await.unwrap();
+    let run = f
+        .store
+        .enqueue(conversation.id, "call", "preview")
+        .await
+        .unwrap()
+        .run;
+    f.store.claim_next(owner.owner_id()).await.unwrap().unwrap();
+    f.store
+        .before_tool(run.id, owner.owner_id(), "first", "write", json!({}))
+        .await
+        .unwrap();
+    f.store
+        .after_tool(run.id, owner.owner_id(), "first", "saved")
+        .await
+        .unwrap();
+    f.store
+        .append_event(run.id, owner.owner_id(), "mcp.authorizing", json!({}))
+        .await
+        .unwrap();
+    owner.release().await.unwrap();
+    let mut next = f.store.acquire_owner().await.unwrap();
+    f.store.recover_interrupted(&mut next).await.unwrap();
+    let run = f.store.get_run(run.id).await.unwrap();
+    assert_eq!(run.status, RunStatus::Uncertain);
+    let receipts = f.store.list_tools(run.id).await.unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].status, "completed");
+    f.store
+        .resolve_uncertain(run.id, run.event_seq, "first operation saved")
+        .await
+        .unwrap();
+    next.release().await.unwrap();
+    f.cleanup().await;
+}

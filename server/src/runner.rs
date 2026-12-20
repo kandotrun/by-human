@@ -278,6 +278,7 @@ async fn execute_one(
                 EngineErrorKind::Persistence => (RunStatus::Uncertain, "PERSISTENCE_UNCERTAIN"),
                 EngineErrorKind::Provider => (RunStatus::Failed, "PROVIDER_FAILED"),
                 EngineErrorKind::Protocol => (RunStatus::Failed, "PROVIDER_PROTOCOL_FAILED"),
+                EngineErrorKind::Permission => (RunStatus::Failed, "MCP_NOT_AUTHORIZED"),
                 EngineErrorKind::Tool => (RunStatus::Failed, "TOOL_FAILED"),
                 EngineErrorKind::Limit => (RunStatus::Failed, "RUN_LIMIT_REACHED"),
             };
@@ -400,8 +401,31 @@ impl RuntimeSink for DurableSink {
                 call.arguments.clone(),
             )
             .await
+            .map_err(storage_error)
+    }
+
+    async fn before_protected_mcp(
+        &self,
+        call: &ToolCall,
+        gate: &crate::passgrant::Gate,
+    ) -> Result<(), EngineError> {
+        self.checkpoint().await?;
+        self.store
+            .append_event(self.run_id, self.owner, "mcp.authorizing", json!({}))
+            .await
             .map_err(storage_error)?;
-        Ok(())
+        let permit = gate.authorize(self.run_id, call, &self.cancel).await?;
+        self.store
+            .reserve_tool(
+                self.run_id,
+                self.owner,
+                &call.call_id,
+                &call.name,
+                call.arguments.clone(),
+                Some(permit.deadline),
+            )
+            .await
+            .map_err(storage_error)
     }
 
     async fn after_tool(&self, call: &ToolCall, output: &str) -> Result<(), EngineError> {

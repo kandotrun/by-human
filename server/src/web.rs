@@ -14,6 +14,15 @@ pub fn router() -> Router<ApiState> {
         .route("/", get(index))
         .route("/chat.css", get(styles))
         .route("/chat.js", get(script))
+        .route(
+            "/passgrant.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/passgrant.js"),
+                )
+            }),
+        )
         .route("/markdown.js", get(markdown))
         .route("/manifest.webmanifest", get(manifest))
         .route(
