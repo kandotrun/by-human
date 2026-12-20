@@ -80,10 +80,10 @@ impl OpenAIProvider {
     /// Authentication mode and all request options remain unchanged.
     pub fn with_access_token(&self, access_token: impl Into<String>) -> Result<Self> {
         let access_token = access_token.into();
-        if access_token.trim().is_empty() {
+        if !valid_bearer_credential(&access_token) {
             return Err(EngineError::new(
                 EngineErrorKind::Protocol,
-                "provider access token is empty",
+                "provider access token is invalid",
             ));
         }
         Ok(Self {
@@ -126,7 +126,7 @@ impl OpenAIProvider {
 
     fn build(config: ProviderConfig, endpoint: Url) -> Result<Self> {
         if config.model.trim().is_empty()
-            || config.api_key.trim().is_empty()
+            || !valid_bearer_credential(&config.api_key)
             || config.max_output_tokens == 0
             || config.request_timeout.is_zero()
             || config.max_stream_bytes == 0
@@ -398,6 +398,12 @@ fn hosted_item_id(value: &Value) -> Option<String> {
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 256)
         .map(str::to_owned)
+}
+
+fn valid_bearer_credential(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64 * 1024
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 async fn report(
