@@ -29,6 +29,7 @@ pub enum EngineErrorKind {
     Provider,
     Protocol,
     Tool,
+    Permission,
     Persistence,
     Limit,
 }
@@ -95,6 +96,17 @@ pub trait RuntimeSink: Send + Sync {
     async fn emit(&self, event: RuntimeEvent) -> Result<()>;
     /// Commit a unique execution intent before the tool can run.
     async fn before_tool(&self, call: &ToolCall) -> Result<()>;
+    /// A protected MCP call must have a durable owner and an execution ID.
+    async fn before_protected_mcp(
+        &self,
+        _call: &ToolCall,
+        _gate: &crate::passgrant::Gate,
+    ) -> Result<()> {
+        Err(EngineError::new(
+            EngineErrorKind::Permission,
+            "MCP approval unavailable",
+        ))
+    }
     /// Commit the result even when Stop arrived while the tool was executing.
     async fn after_tool(&self, call: &ToolCall, result: &str) -> Result<()>;
 }
@@ -143,6 +155,7 @@ pub struct EngineResult {
 }
 
 pub struct Engine {
+    gate: Option<Arc<crate::passgrant::Gate>>,
     model: Arc<dyn Model>,
     limits: Limits,
     tools: Arc<ToolRegistry>,
@@ -155,10 +168,16 @@ impl Engine {
 
     pub fn with_tools(model: Arc<dyn Model>, limits: Limits, tools: Arc<ToolRegistry>) -> Self {
         Self {
+            gate: None,
             model,
             limits,
             tools,
         }
+    }
+
+    pub fn with_passgrant(mut self, gate: Option<Arc<crate::passgrant::Gate>>) -> Self {
+        self.gate = gate;
+        self
     }
 
     pub async fn run(
@@ -249,7 +268,13 @@ impl Engine {
                 // An accepted intent is the dispatch reservation. A definitive
                 // result is persisted even when Stop races it; an error leaves
                 // the intent unsettled for conservative recovery by the host.
-                sink.before_tool(&call).await?;
+                if let Some(gate) = &self.gate
+                    && self.tools.is_mcp(&call.name)
+                {
+                    sink.before_protected_mcp(&call, gate).await?;
+                } else {
+                    sink.before_tool(&call).await?;
+                }
                 let tool_result = self.tools.execute(&call, cancel).await?;
                 sink.after_tool(&call, &tool_result).await?;
                 calls_seen.insert(call.call_id.clone());

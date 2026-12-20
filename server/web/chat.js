@@ -1,5 +1,6 @@
 // The browser is a client of the durable API. Closing a stream never stops a
 // run, and an unacknowledged submission keeps its original identity.
+import { passgrant } from "/passgrant.js";
 import { renderMarkdown } from "/markdown.js";
 
 const $ = (id) => document.getElementById(id);
@@ -540,6 +541,7 @@ function insertByActivity(conversation) {
 
 function runStatus(run) {
   if (run.status === "uncertain") return run.reviewed_at ? "結果不明・確認済み" : "実行結果の確認が必要です";
+  if (run.status === "failed" && run.error_code === "MCP_NOT_AUTHORIZED") return "操作の許可を確認できなかったため、今回の MCP 呼び出しを中止しました。";
   if (run.status === "failed") return run.error_code === "CONTEXT_LIMIT_REACHED" ? "会話が長くなったため続けられません。新しい会話を作成してください。" : "返信を完了できませんでした";
   if (run.status === "cancelled") return "停止しました";
   // Active work is described once, by the status pill under the title.
@@ -670,6 +672,8 @@ function toolLabel(name) {
   const mcp = /^mcp_(.+)_[0-9a-f]{16}$/.exec(name ?? "");
   return mcp ? `${mcp[1]} のツールを実行中` : "ツールを実行中";
 }
+
+const permissions = passgrant(api, () => runs.find(active)?.id);
 
 function renderControls() {
   const busy = runs.find(active);
@@ -905,6 +909,7 @@ function disconnect(message = "") {
   for (const dialog of ["rename-dialog", "delete-dialog"]) if ($(dialog).open) $(dialog).close();
   sending.clear();
   forgotten.clear();
+  permissions.reset();
   signedIn = false;
   signingOut = false;
   listed = false;
@@ -981,6 +986,9 @@ async function resumeSession(afterSignIn = false) {
       return;
     }
     if (!response.ok) throw new ApiError(response.status);
+    const session = await readJson(response);
+    if (capturedConnection !== connection) return;
+    if (session.passgrant_origin === location.origin) permissions.start();
     await openSignedIn(capturedConnection);
   } catch (error) {
     // Only an ended session needs the token; api() already handled a 401.
@@ -1215,7 +1223,8 @@ async function startStream(id, captured) {
             label = "応答中";
             scheduleStreamingRender(run);
           }
-        } else if (record.event === "tool.started") label = toolLabel(data.name);
+        } else if (record.event === "mcp.authorizing") label = "MCP の権限を確認しています";
+        else if (record.event === "tool.started") label = toolLabel(data.name);
         else if (record.event === "tool.completed") label = "考えています";
         else if (record.event === "run.cancel_requested") run.cancel_requested = true;
         cursor = seq;

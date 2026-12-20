@@ -6,6 +6,7 @@ pub mod browser_session;
 pub mod config;
 pub mod engine;
 pub mod mcp;
+pub mod passgrant;
 pub mod runner;
 pub mod store;
 pub mod web;
