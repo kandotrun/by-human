@@ -129,6 +129,10 @@ impl BrowserOrigins {
         self
     }
 
+    pub(crate) fn contains(&self, origin: &str) -> bool {
+        self.0.iter().any(|o| o == origin)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

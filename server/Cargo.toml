@@ -38,6 +38,8 @@ required-features = ["postgres-tests"]
 
 [dependencies]
 anyhow = "1"
+webauthn-rs = { version = "0.5", features = ["danger-credential-internals"] }
+passgrant-core = { git = "https://github.com/kandotrun/passgrant", rev = "cca8cd1870ac84b6ec7c05e3e3bc3997c251a554" }
 base64 = "0.22"
 getrandom = "0.4"
 libc = "0.2"

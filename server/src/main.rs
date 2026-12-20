@@ -190,21 +190,26 @@ async fn serve() -> anyhow::Result<()> {
     };
     let mut tools = ToolRegistry::default();
     connections.register(&mut tools)?;
-    let engine = Arc::new(Engine::with_tools(
-        model,
-        Limits::default(),
-        Arc::new(tools),
-    ));
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|_| anyhow::anyhow!("HTTP listener could not be bound"))?;
     let listening_at = listener
         .local_addr()
         .map_err(|_| anyhow::anyhow!("HTTP listener address is unavailable"))?;
-    let runner = Runner::start(store.clone(), engine, shutdown.clone()).await?;
-    let fatal = runner.fatal_token();
     let origins = by_human::browser_session::BrowserOrigins::loopback(listening_at)
         .with_public(config.public_origin.clone());
+    let gate = mcp_config
+        .passgrant
+        .map(|policy| by_human::passgrant::Gate::open(policy, &origins, connections.tools()))
+        .transpose()
+        .map_err(|_| {
+            anyhow::anyhow!("MCP passgrant configuration or owner credential is invalid")
+        })?;
+    let engine = Arc::new(
+        Engine::with_tools(model, Limits::default(), Arc::new(tools)).with_passgrant(gate.clone()),
+    );
+    let runner = Runner::start(store.clone(), engine, shutdown.clone()).await?;
+    let fatal = runner.fatal_token();
     if let Some(origin) = &config.public_origin {
         if origins.is_empty() {
             println!("by-human: BY_HUMAN_PUBLIC_ORIGIN is ignored without a loopback listener");
@@ -214,7 +219,8 @@ async fn serve() -> anyhow::Result<()> {
     }
     let state = ApiState::new(store, config.api_token, runner.notifier())
         .map_err(|message| anyhow::anyhow!("{message}"))?
-        .with_browser_origins(origins);
+        .with_browser_origins(origins)
+        .with_passgrant(gate);
     let http_shutdown = shutdown.clone();
     let mut http = tokio::spawn(async move {
         axum::serve(listener, api::router(state))

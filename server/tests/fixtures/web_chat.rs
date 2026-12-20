@@ -9,6 +9,7 @@ use by_human::{
         Engine, EngineError, EngineErrorKind, Limits, Model, ModelTurn, RuntimeEvent, RuntimeSink,
         Tool, ToolDefinition, ToolRegistry,
     },
+    mcp::{McpConnections, config::McpConfig},
     runner::Runner,
     store::{RunCompletion, RunStatus, Store},
 };
@@ -46,7 +47,7 @@ async fn seed_large_history(store: &Store) -> anyhow::Result<()> {
     Ok(())
 }
 
-struct BrowserModel;
+struct BrowserModel(String);
 
 #[async_trait]
 impl Model for BrowserModel {
@@ -63,6 +64,15 @@ impl Model for BrowserModel {
             .find(|item| item["role"] == "user")
             .and_then(|item| item["content"][0]["text"].as_str())
             .unwrap_or("メッセージ");
+        if message == "メモの確認" && input.last().is_some_and(|v| v["role"] == "user") {
+            return Ok(ModelTurn {
+                output: vec![json!({
+                    "type":"function_call","call_id":Uuid::new_v4().to_string(),"name":self.0,
+                    "arguments":json!({"number":9007199254740993_u64,"text":"明日の打ち合わせは10時です。会場は東京駅の近くです。資料の見出し「春の予定 🌸」を確認してください。"}).to_string()
+                })],
+                usage: None,
+            });
+        }
         if message == "復旧テスト" {
             return Ok(ModelTurn {
                 output: vec![json!({
@@ -234,21 +244,42 @@ async fn main() -> anyhow::Result<()> {
     let shutdown = CancellationToken::new();
     let mut tools = ToolRegistry::default();
     tools.register(Arc::new(UnknownAction))?;
+    let directory = std::path::PathBuf::from(std::env::var("BY_HUMAN_FIXTURE_DIR")?);
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&directory)?;
+    std::fs::write(directory.join("register.code"), "a".repeat(64))?;
+    let config = McpConfig::from_json(&serde_json::to_vec(&json!({
+        "passgrant":{"origin":"http://localhost:43219","directory":directory},
+        "servers":[{"id":"notes","tools":["preview_note"],"transport":{"type":"stdio",
+            "command":std::env::current_exe()?.with_file_name(format!("by-human-mcp-fixture{}",std::env::consts::EXE_SUFFIX)),
+            "args":["--journal",directory.join("calls")]}}]
+    }))?)?;
+    let mut mcp = McpConnections::connect(&config, &shutdown).await?;
+    mcp.register(&mut tools)?;
+    let origins = by_human::browser_session::BrowserOrigins::loopback(listener.local_addr()?);
+    let gate = by_human::passgrant::Gate::open(config.passgrant.unwrap(), &origins, mcp.tools())?;
     let runner = Runner::start(
         store.clone(),
-        Arc::new(Engine::with_tools(
-            Arc::new(BrowserModel),
-            Limits::default(),
-            Arc::new(tools),
-        )),
+        Arc::new(
+            Engine::with_tools(
+                Arc::new(BrowserModel(mcp.tools()[0].name.clone())),
+                Limits::default(),
+                Arc::new(tools),
+            )
+            .with_passgrant(Some(gate.clone())),
+        ),
         shutdown.clone(),
     )
     .await?;
     let state = ApiState::new(store, TOKEN.into(), runner.notifier())
         .map_err(|_| anyhow::anyhow!("invalid fixture token"))?
-        .with_browser_origins(by_human::browser_session::BrowserOrigins::loopback(
-            listener.local_addr()?,
-        ));
+        .with_browser_origins(origins)
+        .with_passgrant(Some(gate));
     let http_shutdown = shutdown.clone();
     let mut http = tokio::spawn(async move {
         axum::serve(listener, api::router(state))
@@ -276,6 +307,8 @@ async fn main() -> anyhow::Result<()> {
         http.abort();
         let _ = http.await;
     }
+    mcp.shutdown().await?;
+    std::fs::remove_dir_all(directory)?;
     pool.close().await;
     // The identifier is generated locally, never supplied by a request.
     assert!(
