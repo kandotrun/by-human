@@ -62,6 +62,10 @@ impl Config {
         let openai_api_key = if openai_auth == AuthMode::ApiKey {
             let key = required("OPENAI_API_KEY")?;
             anyhow::ensure!(
+                (1..=4096).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_graphic()),
+                "OPENAI_API_KEY must contain 1 to 4096 non-whitespace ASCII bytes"
+            );
+            anyhow::ensure!(
                 api_token != key,
                 "server authentication and OpenAI credentials must be different"
             );
@@ -260,5 +264,26 @@ mod tests {
         assert!(Config::from_values(&input).is_err());
         input.insert("BY_HUMAN_OPENAI_AUTH".into(), "unknown".into());
         assert!(Config::from_values(&input).is_err());
+    }
+
+    #[test]
+    fn rejects_non_header_openai_api_keys_without_echoing_secrets() {
+        let mut input = values();
+        input.insert("BY_HUMAN_OPENAI_AUTH".into(), "api-key".into());
+        for invalid in [
+            "private-secret-line\n".to_owned(),
+            "private-secret space".to_owned(),
+            " private-secret".to_owned(),
+            "private-secret-秘密".to_owned(),
+            "k".repeat(4097),
+        ] {
+            input.insert("OPENAI_API_KEY".into(), invalid);
+            let error = Config::from_values(&input)
+                .err()
+                .expect("invalid OPENAI_API_KEY should be rejected")
+                .to_string();
+            assert!(error.contains("OPENAI_API_KEY"), "{error}");
+            assert!(!error.contains("private-secret"), "{error}");
+        }
     }
 }
