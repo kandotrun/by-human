@@ -252,3 +252,16 @@ dialog::backdrop { background: #172a444d; backdrop-filter: blur(4px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
+
+#mcp-settings { margin-left: auto; min-height: 40px; }
+#mcp-wait { display: block; margin: 0 auto 10px; }
+#mcp-dialog, #mcp-wait { --accent: #004dc4; --accent-ink: #fff; --focus: #0a84ff; }
+#mcp-wait { color: var(--accent); }
+#mcp-content { display: grid; gap: 14px; overflow-wrap: anywhere; }
+#mcp-content > * { min-width: 0; margin: 0; }
+#mcp-content select, #mcp-content input { display: block; width: 100%; padding: 10px; margin-top: 6px; font: inherit; color: var(--ink); background-color: var(--canvas); border: 1px solid var(--field-line); border-radius: 9px; }
+#mcp-content pre { white-space: pre-wrap; overflow: auto; max-height: 40dvh; padding: 14px; border-radius: 10px; border: 1px solid var(--line); background-color: var(--canvas); box-shadow: inset 0 1px 3px #0001; }
+#mcp-content .primary-button { background-color: var(--accent); background-image: linear-gradient(#ffffff12, #00000008); box-shadow: inset 0 1px #ffffff35, 0 1px 3px var(--shadow); }
+@media (prefers-color-scheme: dark) {
+  #mcp-dialog, #mcp-wait { --accent: #4c9aff; --accent-ink: #0b0c10; }
+}

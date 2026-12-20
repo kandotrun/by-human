@@ -48,6 +48,7 @@
           <h1 id="conversation-title">会話</h1>
           <span id="run-progress" class="status-pill" role="status" aria-live="polite" hidden></span>
         </div>
+        <button class="text-button" id="mcp-settings" type="button" hidden>MCP</button>
       </header>
       <div class="notice" id="notice" role="status" hidden></div>
       <div class="visually-hidden" id="copy-status" role="status"></div>
@@ -61,6 +62,7 @@
       </section>
       <div class="composer-region">
         <button class="jump-latest" id="jump-latest" type="button" aria-label="最新のメッセージへ移動" hidden><span aria-hidden="true">↓</span></button>
+        <button id="mcp-wait" class="secondary-button" type="button" hidden>承認待ちの操作を確認</button>
         <div id="run-actions" class="run-actions"></div>
         <form id="composer-form" class="composer">
           <label class="visually-hidden" for="message">メッセージ</label>
@@ -83,6 +85,14 @@
       <p class="form-error" id="connect-error" role="alert"></p>
       <button class="primary-button" id="connect-submit" type="submit">ログイン</button>
     </form>
+  </dialog>
+
+  <dialog id="mcp-dialog" aria-labelledby="mcp-title">
+    <div class="dialog-content">
+      <div class="dialog-heading"><h2 id="mcp-title">MCP の権限</h2><button class="icon-button" id="mcp-close" type="button" aria-label="閉じる">×</button></div>
+      <div id="mcp-content"></div>
+      <p id="mcp-error" class="form-error" role="alert"></p>
+    </div>
   </dialog>
 
   <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-title">

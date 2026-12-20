@@ -37,6 +37,7 @@ const CHAT_SNAPSHOT_RUNS: usize = 100;
 
 #[derive(Clone)]
 pub struct ApiState {
+    gate: Option<Arc<crate::passgrant::Gate>>,
     store: Store,
     bearer: Arc<str>,
     token_fingerprint: [u8; 32],
@@ -52,12 +53,18 @@ impl ApiState {
             );
         }
         Ok(Self {
+            gate: None,
             store,
             token_fingerprint: browser_session::token_fingerprint(&bearer),
             bearer: bearer.into(),
             browser_origins: Arc::default(),
             notifier,
         })
+    }
+
+    pub fn with_passgrant(mut self, gate: Option<Arc<crate::passgrant::Gate>>) -> Self {
+        self.gate = gate;
+        self
     }
 
     /// Lets pages served at these exact origins sign in with a browser session.
@@ -69,6 +76,7 @@ impl ApiState {
 
 pub fn router(state: ApiState) -> Router {
     let authenticated = Router::new()
+        .route("/passgrant", post(passgrant))
         .route("/session", get(session_status).delete(end_session))
         .route(
             "/conversations",
@@ -101,6 +109,25 @@ pub fn router(state: ApiState) -> Router {
         .layer(DefaultBodyLimit::max(32 * 1024))
         .layer(middleware::map_response(no_store))
         .with_state(state)
+}
+
+async fn passgrant(
+    State(state): State<ApiState>,
+    Extension(auth): Extension<Authenticated>,
+    headers: HeaderMap,
+    body: Result<Json<crate::passgrant::Command>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<Value>, StatusCode> {
+    let gate = state.gate.ok_or(StatusCode::NOT_FOUND)?;
+    if !matches!(auth, Authenticated::Browser { .. })
+        || headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) != Some(&gate.origin)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let Json(command) = body.map_err(|_| StatusCode::BAD_REQUEST)?;
+    gate.command(command)
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::CONFLICT)
 }
 
 async fn not_found() -> ApiError {
@@ -226,11 +253,18 @@ async fn start_session(
     Ok(response)
 }
 
-async fn session_status(Extension(auth): Extension<Authenticated>) -> Json<Value> {
+async fn session_status(
+    State(state): State<ApiState>,
+    Extension(auth): Extension<Authenticated>,
+) -> Json<Value> {
     Json(match auth {
         Authenticated::Bearer => json!({"method": "bearer", "expires_at": null}),
         Authenticated::Browser { expires_at, .. } => {
-            json!({"method": "browser", "expires_at": expires_at})
+            let mut session = json!({"method": "browser", "expires_at": expires_at});
+            if let Some(gate) = &state.gate {
+                session["passgrant_origin"] = json!(gate.origin);
+            }
+            session
         }
     })
 }

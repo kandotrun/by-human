@@ -22,6 +22,9 @@ pub struct ToolDefinition {
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+    fn is_mcp(&self) -> bool {
+        false
+    }
 
     /// Validate without dispatching or producing external effects.
     fn validate_arguments(&self, arguments: &Value) -> Result<()>;
@@ -81,6 +84,12 @@ impl ToolRegistry {
             .values()
             .map(|entry| entry.definition.clone())
             .collect()
+    }
+
+    pub(super) fn is_mcp(&self, name: &str) -> bool {
+        self.entries
+            .get(name)
+            .is_some_and(|entry| entry.tool.is_mcp())
     }
 
     pub fn validate_call(&self, call: &ToolCall) -> Result<()> {

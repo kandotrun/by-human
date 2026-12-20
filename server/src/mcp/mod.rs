@@ -263,6 +263,10 @@ impl McpTool {
 
 #[async_trait]
 impl Tool for McpTool {
+    fn is_mcp(&self) -> bool {
+        true
+    }
+
     fn definition(&self) -> ToolDefinition {
         self.definition.clone()
     }

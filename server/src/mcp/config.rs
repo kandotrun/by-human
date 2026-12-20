@@ -12,6 +12,8 @@ const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpConfig {
+    #[serde(default, deserialize_with = "required_policy")]
+    pub passgrant: Option<crate::passgrant::Policy>,
     pub servers: Vec<McpServerConfig>,
 }
 
@@ -46,6 +48,13 @@ pub enum McpTransportConfig {
 
 fn default_timeout() -> u64 {
     30
+}
+
+// Only omission disables protection. An explicit null is a configuration error.
+fn required_policy<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<crate::passgrant::Policy>, D::Error> {
+    crate::passgrant::Policy::deserialize(d).map(Some)
 }
 
 impl McpConfig {

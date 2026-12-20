@@ -1670,3 +1670,78 @@ async fn search_validates_queries_and_reports_truncation_in_list_order() {
     assert_ne!(ids[1], second.id);
     f.cleanup().await;
 }
+
+#[tokio::test]
+async fn interrupted_approval_never_replays_or_requires_receipt_review() {
+    let f = Fixture::new().await;
+    let owner = f.store.acquire_owner().await.unwrap();
+    let mut waiting = vec![];
+    for stop in [false, true] {
+        let conversation = f.store.create_conversation("waiting").await.unwrap();
+        let run = f
+            .store
+            .enqueue(conversation.id, "request", "preview")
+            .await
+            .unwrap()
+            .run;
+        f.store.claim_next(owner.owner_id()).await.unwrap().unwrap();
+        f.store
+            .append_event(run.id, owner.owner_id(), "mcp.authorizing", json!({}))
+            .await
+            .unwrap();
+        if stop {
+            f.store.request_cancel(run.id).await.unwrap();
+        }
+        waiting.push(run.id);
+    }
+    owner.release().await.unwrap();
+    let mut next = f.store.acquire_owner().await.unwrap();
+    assert_eq!(f.store.recover_interrupted(&mut next).await.unwrap(), 2);
+    assert!(f.store.claim_next(next.owner_id()).await.unwrap().is_none());
+    for id in waiting {
+        assert_eq!(
+            f.store.get_run(id).await.unwrap().status,
+            RunStatus::Cancelled
+        );
+        assert!(f.store.list_tools(id).await.unwrap().is_empty());
+    }
+    next.release().await.unwrap();
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn engine_timeout_before_mcp_reservation_has_no_uncertain_receipt() {
+    let f = Fixture::new().await;
+    let owner = f.store.acquire_owner().await.unwrap();
+    let conversation = f.store.create_conversation("waiting").await.unwrap();
+    let run = f
+        .store
+        .enqueue(conversation.id, "wait", "preview")
+        .await
+        .unwrap()
+        .run;
+    f.store.claim_next(owner.owner_id()).await.unwrap().unwrap();
+    f.store
+        .append_event(run.id, owner.owner_id(), "mcp.authorizing", json!({}))
+        .await
+        .unwrap();
+    let finished = f
+        .store
+        .finish(
+            run.id,
+            owner.owner_id(),
+            RunCompletion {
+                status: RunStatus::Uncertain,
+                output_items: vec![],
+                output_text: String::new(),
+                error_code: Some("PERSISTENCE_UNCERTAIN".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(finished.status, RunStatus::Cancelled);
+    assert_eq!(finished.error_code.as_deref(), Some("APPROVAL_INTERRUPTED"));
+    assert!(f.store.list_tools(run.id).await.unwrap().is_empty());
+    owner.release().await.unwrap();
+    f.cleanup().await;
+}

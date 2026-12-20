@@ -13,6 +13,7 @@ endpoint or device pairing UI.
 | GET | `/health` | Minimal PostgreSQL readiness; no authentication required |
 | POST | `/v1/sessions` | Exchange `{"token":"..."}` for a browser session cookie |
 | GET | `/v1/session` | Current credentials: `method` is `browser` or `bearer`, with the session's `expires_at` |
+| POST | `/v1/passgrant` | [Owner panel](passgrant.md) commands, browser session and configured origin only |
 | DELETE | `/v1/session` | End the current browser session |
 | POST | `/v1/conversations` | Create with `{}` for an automatic title or `{"title":"..."}` for an explicit title |
 | GET | `/v1/conversations` | 100 conversations with the latest activity, and `has_more` |
@@ -74,6 +75,9 @@ For SSE, preserve each integer `id` and reconnect to the **same run** with
 `Last-Event-ID`. Events are replayed from PostgreSQL; closing the stream does not
 cancel execution. Event names include `run.queued`, `run.running`, `model_started`,
 `text_delta`, `tool.started`, `tool.completed`, `model.usage` and `run.finished`.
+With passgrant enabled, browser session status includes `passgrant_origin`.
+The `mcp.authorizing` event has an empty object payload and precedes a protected
+MCP dispatch reservation. A denied call ends with `MCP_NOT_AUTHORIZED`.
 The `text_delta` payload contains `{"delta":"..."}`. `tool.started` contains
 `{"call_id":"...","name":"..."}` and `tool.completed` contains `{"call_id":"..."}`.
 OpenAI's hosted web search reports the same two events: `tool.started` carries
