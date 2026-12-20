@@ -876,7 +876,9 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn reserve_tool(
+    /// As before_tool, with an optional absolute Unix deadline. A call denied
+    /// after the commit is recorded as unsent and must never be dispatched.
+    pub async fn reserve_tool(
         &self,
         id: Uuid,
         owner_id: Uuid,
@@ -914,6 +916,25 @@ impl Store {
         )
         .await?;
         tx.commit().await?;
+        // INSERT, event persistence and even COMMIT can block. Only this
+        // caller owns the new reservation, and it has not sent anything yet.
+        if deadline.is_some_and(|d| d <= Utc::now().timestamp()) {
+            let mut tx = connection.begin().await?;
+            validate_running(&lock_run(&mut tx, id).await?, owner_id, true)?;
+            let removed = sqlx::query(
+                "DELETE FROM tool_executions WHERE run_id=$1 AND call_id=$2 AND status='started'",
+            )
+            .bind(id)
+            .bind(call_id)
+            .execute(&mut *tx)
+            .await?;
+            if removed.rows_affected() != 1 {
+                return Err(StoreError::Conflict("missing dispatch reservation"));
+            }
+            append_system_event(&mut tx, id, "mcp.not_sent", json!({"call_id":call_id})).await?;
+            tx.commit().await?;
+            return Err(StoreError::Cancelled);
+        }
         Ok(())
     }
 
@@ -981,8 +1002,8 @@ impl Store {
         validate_running(&run, owner_id, true)?;
         let unknown_tool: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tool_executions WHERE run_id = $1 AND status != 'completed')")
             .bind(id).fetch_one(&mut *tx).await?;
-        let timed_out_wait =
-            completion.status == RunStatus::Uncertain && awaiting_approval(&mut tx, id).await?;
+        let timed_out_wait = completion.status == RunStatus::Uncertain
+            && interrupted_before_dispatch(&mut tx, id).await?;
         let status = if unknown_tool {
             RunStatus::Uncertain
         } else if run.cancel_requested || timed_out_wait {
@@ -1023,14 +1044,13 @@ impl Store {
                 .fetch_all(&mut *tx)
                 .await?;
         for id in &ids {
-            let unsettled = sqlx::query("UPDATE tool_executions SET status = 'uncertain' WHERE run_id = $1 AND status = 'started'")
+            sqlx::query("UPDATE tool_executions SET status = 'uncertain' WHERE run_id = $1 AND status = 'started'")
                 .bind(id).execute(&mut *tx).await?;
-            let status =
-                if unsettled.rows_affected() == 0 && awaiting_approval(&mut tx, *id).await? {
-                    RunStatus::Cancelled
-                } else {
-                    RunStatus::Uncertain
-                };
+            let status = if interrupted_before_dispatch(&mut tx, *id).await? {
+                RunStatus::Cancelled
+            } else {
+                RunStatus::Uncertain
+            };
             sqlx::query("UPDATE runs SET status=$2, error_code='INTERRUPTED', finished_at=clock_timestamp() WHERE id=$1")
                 .bind(id).bind(status).execute(&mut *tx).await?;
             append_system_event(
@@ -1213,10 +1233,12 @@ async fn lock_run(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Run> {
 }
 
 // tool.started commits with the intent. Only a Stop request can intervene
-// during an approval wait. A timeout or restart here has no missing receipt.
-async fn awaiting_approval(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool> {
+// during an approval wait. Keep review available for an earlier receipt
+// in the same run even if the current operation has not been sent.
+async fn interrupted_before_dispatch(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar::<_, bool>(
-        "SELECT kind='mcp.authorizing' FROM run_events
+        "SELECT kind IN ('mcp.authorizing','mcp.not_sent')
+             AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE run_id=$1) FROM run_events
         WHERE run_id=$1 AND kind!='run.cancel_requested' ORDER BY seq DESC LIMIT 1",
     )
     .bind(id)

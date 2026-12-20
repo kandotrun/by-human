@@ -31,6 +31,7 @@ export function passgrant(api, activeRun) {
   const error = node("mcp-error");
   const post = (op, data = {}) => api("/passgrant", { method: "POST", body: { op, ...data } });
   let generation = 0;
+  let request = 0;
   let timer;
   let displayed;
   let busy = false;
@@ -39,16 +40,17 @@ export function passgrant(api, activeRun) {
     const el = item("button", text, secondary ? "secondary-button" : "primary-button");
     el.onclick = async () => {
       if (busy) return;
-      const current = generation;
+      const current = request;
       busy = true;
       panel.inert = true;
       error.textContent = "";
       try {
         const result = await action();
-        if (current !== generation || !dialog.open) return;
+        if (current !== request || !dialog.open) return;
         if (result === "registered") await open(false);
         else dialog.close();
       } catch {
+        if (current !== request || !dialog.open) return;
         error.textContent = "手続きが完了しませんでした。登録コードや期限を確認し、画面を開き直してください。";
       } finally {
         panel.inert = false;
@@ -125,14 +127,14 @@ export function passgrant(api, activeRun) {
   }
 
   async function open(approval) {
-    const current = generation;
+    const current = ++request;
     panel.replaceChildren();
     error.textContent = "";
     node("mcp-title").textContent = approval ? "MCP の操作を確認" : "MCP の権限";
     if (!dialog.open) dialog.showModal();
     try {
       const state = await post("status");
-      if (current !== generation || !dialog.open) return;
+      if (current !== request || !dialog.open) return;
       if (!approval) {
         if (state.credential) delegate(state);
         else register();
@@ -140,6 +142,7 @@ export function passgrant(api, activeRun) {
       }
       if (state.pending?.run && state.pending.run === activeRun()) return review(state);
     } catch { /* present only a fixed message */ }
+    if (current !== request || !dialog.open) return;
     error.textContent = "現在の状態を確認できません。画面を開き直してください。";
   }
 
@@ -162,11 +165,17 @@ export function passgrant(api, activeRun) {
   settings.onclick = () => open(false);
   wait.onclick = () => open(true);
   node("mcp-close").onclick = () => dialog.close();
-  dialog.onclose = () => { displayed = null; panel.replaceChildren(); };
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    request++;
+    displayed = null;
+    panel.replaceChildren();
+  };
   return {
     start() { poll(++generation); },
     reset() {
       generation++;
+      request++;
       clearTimeout(timer);
       dialog.close();
       settings.hidden = wait.hidden = true;
