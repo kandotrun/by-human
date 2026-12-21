@@ -14,11 +14,13 @@ function item(tag, text, style = "") {
   return el;
 }
 
-async function sign({ rp, credential }, challenge) {
-  const { id, response } = await navigator.credentials.get({ publicKey: {
+async function sign({ rp, credential }, challenge, signal) {
+  const options = { publicKey: {
     challenge: decode(challenge), rpId: rp, userVerification: "required",
     allowCredentials: [{ type: "public-key", id: decode(credential) }],
-  } });
+  } };
+  if (signal) options.signal = signal;
+  const { id, response } = await navigator.credentials.get(options);
   return { credentialId: id, clientDataJSON: encode(response.clientDataJSON),
     authenticatorData: encode(response.authenticatorData), signature: encode(response.signature) };
 }
@@ -36,6 +38,16 @@ export function passgrant(api, activeRun) {
   let displayed;
   let activeAction = 0;
   let nextAction = 0;
+  let actionAbort = null;
+
+  function cancelAction() {
+    activeAction = 0;
+    if (actionAbort) {
+      actionAbort.abort();
+      actionAbort = null;
+    }
+    panel.inert = false;
+  }
 
   function button(text, action, secondary = false) {
     const el = item("button", text, secondary ? "secondary-button" : "primary-button");
@@ -44,21 +56,28 @@ export function passgrant(api, activeRun) {
       if (activeAction) return;
       const current = request;
       const token = ++nextAction;
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
       activeAction = token;
+      actionAbort = controller;
       panel.inert = true;
       error.textContent = "";
+      const stillCurrent = () => activeAction === token && current === request && dialog.open;
+      const assertCurrent = () => {
+        if (!stillCurrent()) throw new Error("stale");
+      };
       try {
-        const result = await action();
-        if (current !== request || !dialog.open) return;
+        const result = await action({ stillCurrent, assertCurrent, signal: controller?.signal });
+        if (!stillCurrent()) return;
         if (result === "registered") await open(false);
         else dialog.close();
       } catch {
-        if (current !== request || !dialog.open) return;
+        if (!stillCurrent()) return;
         error.textContent = "手続きが完了しませんでした。登録コードや期限を確認し、画面を開き直してください。";
       } finally {
         if (activeAction === token) {
           panel.inert = false;
           activeAction = 0;
+          if (actionAbort === controller) actionAbort = null;
         }
       }
     };
@@ -72,14 +91,18 @@ export function passgrant(api, activeRun) {
     const label = item("label", "登録コード");
     label.append(input);
     panel.append(item("p", "サーバーの register.code にあるコードを入力して、所有者のパスキーを登録してください。"), label,
-      button("パスキーを登録", async () => {
+      button("パスキーを登録", async ({ assertCurrent, signal }) => {
         const code = input.value.trim();
         input.value = "";
         const { publicKey } = await post("register", { code });
-        publicKey.challenge = decode(publicKey.challenge);
+        assertCurrent();
+        const challenge = publicKey.challenge;
+        publicKey.challenge = decode(challenge);
         publicKey.user.id = decode(publicKey.user.id);
-        const { id, response } = await navigator.credentials.create({ publicKey });
-        await post("save", { code, credential: { id, rawId: id, type: "public-key", response: {
+        const options = signal ? { publicKey, signal } : { publicKey };
+        const { id, response } = await navigator.credentials.create(options);
+        assertCurrent();
+        await post("save", { code, challenge, credential: { id, rawId: id, type: "public-key", response: {
           clientDataJSON: encode(response.clientDataJSON), attestationObject: encode(response.attestationObject),
         } } });
         return "registered";
@@ -106,12 +129,15 @@ export function passgrant(api, activeRun) {
     Object.assign(duration, { type: "number", min: 1, max: 1440, value: 30 });
     const label = item("label", "委任する時間（1〜1440分）");
     label.append(duration);
-    panel.append(label, button("パスキーで委任", async () => {
+    panel.append(label, button("パスキーで委任", async ({ assertCurrent, signal }) => {
       const selected = value => choices.filter(c => c.select.value === value).map(c => c.scope);
       const { challenge } = await post("propose", { scopes: selected("allow"), step_up: selected("step"), minutes: Number(duration.value) });
-      await post("grant", { assertion: await sign(state, challenge) });
+      assertCurrent();
+      const assertion = await sign(state, challenge, signal);
+      assertCurrent();
+      await post("grant", { challenge, assertion });
     }));
-    if (grant) panel.append(button("委任を取り消す", () => post("revoke"), true));
+    if (grant) panel.append(button("委任を取り消す", () => post("revoke", { mandate_id: grant.mandateId }), true));
   }
 
   function review(state) {
@@ -120,12 +146,16 @@ export function passgrant(api, activeRun) {
     const args = item("pre", visible(p.arguments));
     args.tabIndex = 0;
     const actions = item("div", "", "dialog-actions");
-    const decide = async approve => {
-      const assertion = await sign(state, p.challenge);
+    const decide = async (approve, { assertCurrent, signal }) => {
+      const assertion = await sign(state, p.challenge, signal);
+      assertCurrent();
       if (displayed !== p.id || activeRun() !== p.run) throw new Error();
       await post("decide", { id: p.id, assertion, approve });
     };
-    actions.append(button("拒否", () => decide(false), true), button("パスキーで承認", () => decide(true)));
+    actions.append(
+      button("拒否", ctx => decide(false, ctx), true),
+      button("パスキーで承認", ctx => decide(true, ctx)),
+    );
     panel.append(item("p", "まだ実行していません。承認すると、この内容で一度だけ実行します。"),
       item("strong", visible(p.server + " / " + JSON.stringify(p.tool))), args,
       item("p", "承認期限 " + date(p.expires)), actions);
@@ -133,8 +163,8 @@ export function passgrant(api, activeRun) {
 
   async function open(approval) {
     const current = ++request;
-    activeAction = 0;
-    panel.inert = false;
+    cancelAction();
+    displayed = null;
     panel.replaceChildren();
     error.textContent = "";
     node("mcp-title").textContent = approval ? "MCP の操作を確認" : "MCP の権限";
@@ -175,8 +205,7 @@ export function passgrant(api, activeRun) {
   dialog.onclose = () => {
     if (dialog.open) return;
     request++;
-    activeAction = 0;
-    panel.inert = false;
+    cancelAction();
     displayed = null;
     panel.replaceChildren();
   };
@@ -185,8 +214,7 @@ export function passgrant(api, activeRun) {
     reset() {
       generation++;
       request++;
-      activeAction = 0;
-      panel.inert = false;
+      cancelAction();
       displayed = null;
       clearTimeout(timer);
       dialog.close();

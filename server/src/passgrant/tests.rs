@@ -97,12 +97,26 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn grant(&self, step: bool) {
-        let assertion = self.sign(&self.propose(step).await);
+    async fn grant(&self, step: bool) -> String {
+        let challenge = self.propose(step).await;
+        let assertion = self.sign(&challenge);
         self.gate
-            .command(Command::Grant { assertion })
+            .command(Command::Grant {
+                challenge,
+                assertion,
+            })
             .await
             .unwrap();
+        self.gate
+            .state
+            .lock()
+            .await
+            .mandate
+            .as_ref()
+            .unwrap()
+            .payload()
+            .mandate_id()
+            .to_owned()
     }
 }
 
@@ -156,23 +170,63 @@ async fn only_pinned_owner_with_uv_and_exact_origin_can_delegate() {
         let assertion =
             pg::sign_webauthn_assertion(&f.key, "test", rp, origin, &challenge, flags, 0, true)
                 .unwrap();
-        assert!(f.gate.command(Command::Grant { assertion }).await.is_err());
+        assert!(
+            f.gate
+                .command(Command::Grant {
+                    challenge,
+                    assertion
+                })
+                .await
+                .is_err()
+        );
     }
-    let stale = f.sign(&f.propose(false).await);
-    f.propose(true).await;
+    let stale_challenge = f.propose(false).await;
+    let stale = f.sign(&stale_challenge);
+    let fresh_challenge = f.propose(true).await;
     assert!(
         f.gate
-            .command(Command::Grant { assertion: stale })
+            .command(Command::Grant {
+                challenge: stale_challenge,
+                assertion: stale
+            })
             .await
             .is_err()
     );
+    // Stale grant must not consume the newer proposal; the fresh assertion still succeeds.
+    let fresh = f.sign(&fresh_challenge);
+    assert!(
+        f.gate
+            .command(Command::Grant {
+                challenge: fresh_challenge,
+                assertion: fresh,
+            })
+            .await
+            .is_ok()
+    );
+    let active_id = f
+        .gate
+        .state
+        .lock()
+        .await
+        .mandate
+        .as_ref()
+        .unwrap()
+        .payload()
+        .mandate_id()
+        .to_owned();
+    f.gate
+        .command(Command::Revoke {
+            mandate_id: active_id,
+        })
+        .await
+        .unwrap();
     assert!(f.gate.check(Uuid::new_v4(), &call()).await.is_err());
 }
 
 #[tokio::test]
 async fn direct_grant_is_bounded_revocable_and_process_local() {
     let f = Fixture::new();
-    f.grant(false).await;
+    let mandate_id = f.grant(false).await;
     let run = Uuid::new_v4();
     assert!(f.gate.check(run, &call()).await.is_ok());
     assert!(
@@ -189,24 +243,146 @@ async fn direct_grant_is_bounded_revocable_and_process_local() {
     );
     let restarted = Fixture::open(f.gate.directory.clone(), ORIGIN).unwrap();
     assert!(restarted.check(run, &call()).await.is_err());
-    f.gate.command(Command::Revoke).await.unwrap();
+    f.gate
+        .command(Command::Revoke { mandate_id })
+        .await
+        .unwrap();
     assert!(f.gate.check(run, &call()).await.is_err());
 
     f.propose(false).await;
     let mut s = f.gate.state.lock().await;
-    let payload = s.proposal.as_mut().unwrap();
-    payload.issued_at = now() - 61;
-    payload.expires_at = now() - 1;
-    let digest = pg::compute_mandate_digest(&pg::MandatePayload::Root(payload.clone())).unwrap();
+    let proposal = s.proposal.as_mut().unwrap();
+    proposal.payload.issued_at = now() - 61;
+    proposal.payload.expires_at = now() - 1;
+    let digest =
+        pg::compute_mandate_digest(&pg::MandatePayload::Root(proposal.payload.clone())).unwrap();
+    proposal.challenge = digest.clone();
     drop(s);
+    let assertion = f.sign(&digest);
     assert!(
         f.gate
             .command(Command::Grant {
-                assertion: f.sign(&digest)
+                challenge: digest,
+                assertion,
             })
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn delayed_revoke_cannot_wipe_replacement_grant_or_proposal() {
+    let f = Fixture::new();
+    let first_id = f.grant(false).await;
+    let second_id = f.grant(true).await;
+    assert_ne!(first_id, second_id);
+
+    // Start a step-up wait under the replacement grant.
+    let call = call();
+    let mut check = Box::pin(f.gate.check(Uuid::new_v4(), &call));
+    assert!(futures_util::poll!(&mut check).is_pending());
+
+    // A delayed revoke for the superseded first mandate must fail and leave the
+    // replacement mandate and its pending approval intact.
+    assert!(
+        f.gate
+            .command(Command::Revoke {
+                mandate_id: first_id,
+            })
+            .await
+            .is_err()
+    );
+    {
+        let s = f.gate.state.lock().await;
+        assert_eq!(
+            s.mandate.as_ref().unwrap().payload().mandate_id(),
+            second_id.as_str()
+        );
+        assert!(s.pending.is_some());
+    }
+
+    // Revoking the active mandate while a newer replacement proposal is in flight
+    // must revoke the active mandate without discarding the newer proposal.
+    let third_challenge = f.propose(false).await;
+    f.gate
+        .command(Command::Revoke {
+            mandate_id: second_id,
+        })
+        .await
+        .unwrap();
+    assert!(check.await.is_err());
+    let third = f.sign(&third_challenge);
+    assert!(
+        f.gate
+            .command(Command::Grant {
+                challenge: third_challenge,
+                assertion: third,
+            })
+            .await
+            .is_ok()
+    );
+    assert!(f.gate.check(Uuid::new_v4(), &call).await.is_ok());
+}
+
+#[tokio::test]
+async fn stale_save_does_not_consume_newer_registration_session() {
+    let directory = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&directory).unwrap();
+    let code = "a".repeat(64);
+    fs::write(directory.join("register.code"), &code).unwrap();
+    let gate = Fixture::open(directory.clone(), ORIGIN).unwrap();
+
+    let first = gate
+        .command(Command::Register { code: code.clone() })
+        .await
+        .unwrap();
+    let first_challenge = first["publicKey"]["challenge"].as_str().unwrap().to_owned();
+    let second = gate
+        .command(Command::Register { code: code.clone() })
+        .await
+        .unwrap();
+    let second_challenge = second["publicKey"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first_challenge, second_challenge);
+
+    let dummy_credential: RegisterPublicKeyCredential = serde_json::from_value(json!({
+        "id": "AQID",
+        "rawId": "AQID",
+        "type": "public-key",
+        "response": {
+            "attestationObject": "o2NmbXRkbm9uZQ",
+            "clientDataJSON": "e30"
+        }
+    }))
+    .unwrap();
+    assert!(
+        gate.command(Command::Save {
+            code,
+            challenge: first_challenge,
+            credential: Box::new(dummy_credential),
+        })
+        .await
+        .is_err()
+    );
+
+    // The newer registration session must still be intact.
+    let active_challenge = gate
+        .state
+        .lock()
+        .await
+        .registration
+        .as_ref()
+        .map(|r| r.challenge.clone());
+    assert_eq!(active_challenge.as_deref(), Some(second_challenge.as_str()));
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[tokio::test]
