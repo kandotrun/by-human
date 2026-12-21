@@ -40,12 +40,24 @@ pub struct Gate {
     state: Mutex<State>,
 }
 
+struct Registration {
+    state: PasskeyRegistration,
+    deadline: i64,
+    code_hash: String,
+    challenge: String,
+}
+
+struct Proposal {
+    payload: pg::RootMandatePayload,
+    challenge: String,
+}
+
 #[derive(Default)]
 struct State {
     credentials: MemoryStore,
     credential_id: Option<String>,
-    registration: Option<(PasskeyRegistration, i64, String)>,
-    proposal: Option<pg::RootMandatePayload>,
+    registration: Option<Registration>,
+    proposal: Option<Proposal>,
     mandate: Option<pg::MandateEnvelope>,
     pending: Option<Pending>,
     replay: MemoryStore,
@@ -67,6 +79,7 @@ pub(crate) enum Command {
     },
     Save {
         code: String,
+        challenge: String,
         credential: Box<RegisterPublicKeyCredential>,
     },
     Propose {
@@ -75,9 +88,12 @@ pub(crate) enum Command {
         minutes: i64,
     },
     Grant {
+        challenge: String,
         assertion: pg::WebAuthnAssertionPayload,
     },
-    Revoke,
+    Revoke {
+        mandate_id: String,
+    },
     Decide {
         approve: bool,
         id: String,
@@ -225,23 +241,47 @@ impl Gate {
                     .public_key
                     .pub_key_cred_params
                     .retain(|p| p.alg == -7);
-                state.registration = Some((
-                    registration,
-                    now() + 120,
-                    pg::sha256_base64url(code.as_bytes()),
-                ));
-                return Ok(serde_json::to_value(options)?);
+                let value = serde_json::to_value(options)?;
+                let challenge = value["publicKey"]["challenge"]
+                    .as_str()
+                    .context("registration challenge")?
+                    .to_owned();
+                state.registration = Some(Registration {
+                    state: registration,
+                    deadline: now() + 120,
+                    code_hash: pg::sha256_base64url(code.as_bytes()),
+                    challenge,
+                });
+                return Ok(value);
             }
-            Command::Save { code, credential } => {
+            Command::Save {
+                code,
+                challenge,
+                credential,
+            } => {
                 ensure!(
                     state.credential_id.is_none()
                         && pg::constant_time_str_eq(&code, &registration_code(&self.directory)?)
                 );
-                let (registration, deadline, hash) =
-                    state.registration.take().context("registration")?;
+                // Reject stale save completions before consuming the active registration session.
+                ensure!(
+                    state
+                        .registration
+                        .as_ref()
+                        .is_some_and(|r| pg::constant_time_str_eq(&challenge, &r.challenge))
+                );
+                let Registration {
+                    state: registration,
+                    deadline,
+                    code_hash,
+                    ..
+                } = state.registration.take().context("registration")?;
                 ensure!(
                     deadline > now()
-                        && pg::constant_time_str_eq(&hash, &pg::sha256_base64url(code.as_bytes()))
+                        && pg::constant_time_str_eq(
+                            &code_hash,
+                            &pg::sha256_base64url(code.as_bytes())
+                        )
                 );
                 let key: Credential = self
                     .webauthn
@@ -305,11 +345,24 @@ impl Gate {
                 })?;
                 let challenge =
                     pg::compute_mandate_digest(&pg::MandatePayload::Root(payload.clone()))?;
-                state.proposal = Some(payload);
+                state.proposal = Some(Proposal {
+                    payload,
+                    challenge: challenge.clone(),
+                });
                 return Ok(json!({"challenge":challenge}));
             }
-            Command::Grant { assertion } => {
-                let payload = state.proposal.take().context("proposal")?;
+            Command::Grant {
+                challenge,
+                assertion,
+            } => {
+                // Reject stale assertions before consuming a newer proposal slot.
+                ensure!(
+                    state
+                        .proposal
+                        .as_ref()
+                        .is_some_and(|p| pg::constant_time_str_eq(&challenge, &p.challenge))
+                );
+                let Proposal { payload, .. } = state.proposal.take().context("proposal")?;
                 ensure!(now() < payload.issued_at + 120);
                 let root = pg::MandateEnvelope::Root(pg::build_root_mandate_envelope(
                     payload,
@@ -321,10 +374,17 @@ impl Gate {
                 state.pending = None;
                 state.mandate = Some(root);
             }
-            Command::Revoke => {
-                // No API accepts a chain from outside. Dropping the sole root
-                // also invalidates all waiters and outstanding proposals.
-                state.proposal = None;
+            Command::Revoke { mandate_id } => {
+                ensure!(!mandate_id.is_empty());
+                let Some(current) = state.mandate.as_ref() else {
+                    return Ok(json!({}));
+                };
+                ensure!(pg::constant_time_str_eq(
+                    &mandate_id,
+                    current.payload().mandate_id()
+                ));
+                // No API accepts a chain from outside. Dropping the matching root
+                // invalidates its waiters without disturbing an unrelated replacement proposal.
                 state.mandate = None;
                 state.pending = None;
             }
