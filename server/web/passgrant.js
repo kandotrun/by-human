@@ -34,14 +34,17 @@ export function passgrant(api, activeRun) {
   let request = 0;
   let timer;
   let displayed;
-  let busy = false;
+  let activeAction = 0;
+  let nextAction = 0;
 
   function button(text, action, secondary = false) {
     const el = item("button", text, secondary ? "secondary-button" : "primary-button");
+    el.type = "button";
     el.onclick = async () => {
-      if (busy) return;
+      if (activeAction) return;
       const current = request;
-      busy = true;
+      const token = ++nextAction;
+      activeAction = token;
       panel.inert = true;
       error.textContent = "";
       try {
@@ -53,8 +56,10 @@ export function passgrant(api, activeRun) {
         if (current !== request || !dialog.open) return;
         error.textContent = "手続きが完了しませんでした。登録コードや期限を確認し、画面を開き直してください。";
       } finally {
-        panel.inert = false;
-        busy = false;
+        if (activeAction === token) {
+          panel.inert = false;
+          activeAction = 0;
+        }
       }
     };
     return el;
@@ -128,6 +133,8 @@ export function passgrant(api, activeRun) {
 
   async function open(approval) {
     const current = ++request;
+    activeAction = 0;
+    panel.inert = false;
     panel.replaceChildren();
     error.textContent = "";
     node("mcp-title").textContent = approval ? "MCP の操作を確認" : "MCP の権限";
@@ -154,7 +161,7 @@ export function passgrant(api, activeRun) {
         if (current !== generation) return;
         settings.hidden = false;
         wait.hidden = !state.pending || state.pending.run !== activeRun();
-        if (displayed && !busy && (wait.hidden || state.pending.id !== displayed)) dialog.close();
+        if (displayed && !activeAction && (wait.hidden || state.pending.id !== displayed)) dialog.close();
       } else wait.hidden = true;
     } catch (e) {
       if (e.status === 404 || e.status === 403) return;
@@ -168,6 +175,8 @@ export function passgrant(api, activeRun) {
   dialog.onclose = () => {
     if (dialog.open) return;
     request++;
+    activeAction = 0;
+    panel.inert = false;
     displayed = null;
     panel.replaceChildren();
   };
@@ -176,8 +185,12 @@ export function passgrant(api, activeRun) {
     reset() {
       generation++;
       request++;
+      activeAction = 0;
+      panel.inert = false;
+      displayed = null;
       clearTimeout(timer);
       dialog.close();
+      panel.replaceChildren();
       settings.hidden = wait.hidden = true;
     },
   };
