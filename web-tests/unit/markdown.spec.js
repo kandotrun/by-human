@@ -209,6 +209,17 @@ test('code paths, fences in lists, URLs in emphasis and table escapes', async ({
     '<ul><li><ul><li><blockquote><p># not a heading</p></blockquote>continued</li></ul></li></ul>');
   expect(await html(page, '- - >     ---\ncontinued')).toBe(
     '<ul><li><ul><li><blockquote><p>---</p></blockquote>continued</li></ul></li></ul>');
+  // A tab directly after `>` is preserved (matching QUOTE) rather than opening a fence.
+  expect(await html(page, '- >\t ```\ncontinued')).toBe(
+    '<ul><li><blockquote><p>```</p></blockquote>continued</li></ul>');
+  // Container scanning respects MAX_BLOCK_DEPTH (16): quotes past depth 16 remain text, not a fence.
+  expect(await html(page, '- ' + '>  '.repeat(16) + '```\ncontinued')).toBe(
+    '<ul><li>' + '<blockquote>'.repeat(15) + '<p>&gt;  ```</p>' + '</blockquote>'.repeat(15) + 'continued</li></ul>');
+  // A nested list item inside a quote deducts its own contentIndent when checking fences.
+  expect(await html(page, '- > - a\n  >     ```\n  >     code\ncontinued')).toBe(
+    '<ul><li><blockquote><ul><li>a' + code('', 'code') + '</li></ul></blockquote></li></ul><p>continued</p>');
+  expect(await html(page, '- > - a\n  >       ```\ncontinued')).toBe(
+    '<ul><li><blockquote><ul><li>a<br>```</li></ul></blockquote>continued</li></ul>');
 });
 
 test('hostile input never creates active content', async ({ page }) => {
