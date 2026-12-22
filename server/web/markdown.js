@@ -247,8 +247,9 @@ function parseList(lines, start, first, depth, budget) {
     // any other line, a rule or a list marker included, is code.
     const add = (content) => {
       body.push(content);
-      let inner = trimLine(content);
-      if (!fenceOpen && isThematicBreak(inner)) {
+      const raw = trimEnd(content);
+      const initial = nested ? trimLine(raw) : raw;
+      if (!fenceOpen && isThematicBreak(initial)) {
         tableOpen = false;
         paragraphOpen = false;
         previous = "";
@@ -258,11 +259,22 @@ function parseList(lines, start, first, depth, budget) {
       let quotes = 0;
       let items = 0;
       for (;;) {
-        CONTAINER_MARKER.lastIndex = offset;
-        // As in parseBlocks, a line indented four or more spaces has no
-        // markers. Once a nested item opens, indentation counts from its
-        // content column, which is not tracked, so markers are always read.
-        const marker = (nested || indentOf(content) < 4) && CONTAINER_MARKER.exec(inner);
+        let start = offset;
+        if (nested) {
+          while (start < raw.length && isSpace(raw[start])) start += 1;
+        } else {
+          // As in parseBlocks, a line indented four or more spaces has no
+          // markers. Once a nested item opens, indentation counts from its
+          // content column, which is not tracked, so markers are always read.
+          let spaces = 0;
+          while (spaces < 4 && raw[start + spaces] === " ") spaces += 1;
+          if (spaces > 3) break;
+          start += spaces;
+        }
+        if (start >= raw.length) break;
+        if (offset > 0 && !fenceOpen && (raw[start] === "-" || raw[start] === "*" || raw[start] === "_") && isThematicBreak(raw.slice(start))) break;
+        CONTAINER_MARKER.lastIndex = start;
+        const marker = CONTAINER_MARKER.exec(raw);
         if (!marker || !marker[0] || (fenceOpen && (marker[0][0] !== ">" || quotes === fenceQuotes))) break;
         if (marker[0][0] === ">") quotes += 1;
         else items += 1;
@@ -277,34 +289,36 @@ function parseList(lines, start, first, depth, budget) {
         add(content);
         return;
       }
-      inner = inner.slice(offset);
+      const line = nested ? trimLine(raw.slice(offset)) : raw.slice(offset);
+      const inner = trimLine(line);
       // As in parseBlocks, a table row keeps its container and indentation and
       // ends at a blank line or a block start.
-      const row = tableOpen && quotes === tableQuotes && items === 0 && !startsBlock(offset ? inner : content, depth + 1);
-      const fence = /^(`{3,}|~{3,})/.exec(inner);
+      const row = tableOpen && quotes === tableQuotes && items === 0 && !startsBlock(line, depth + 1);
+      const fence = FENCE.exec(line);
+      const close = fenceOpen ? FENCE_CLOSE.exec(line) : null;
       if (fenceOpen) {
-        if (quotes === fenceQuotes && fence && fence[1][0] === fenceOpen[0] && fence[1].length >= fenceOpen.length && trimLine(inner).length === fence[1].length) fenceOpen = "";
+        if (quotes === fenceQuotes && close && close[1][0] === fenceOpen[0] && close[1].length >= fenceOpen.length) fenceOpen = "";
         paragraphOpen = false;
-      } else if (fence && !(fence[1][0] === "`" && inner.slice(fence[1].length).includes("`"))) {
-        fenceOpen = fence[1];
+      } else if (fence && !(fence[2][0] === "`" && fence[3].includes("`"))) {
+        fenceOpen = fence[2];
         fenceQuotes = quotes;
         tableOpen = false;
         paragraphOpen = false;
-      } else if (inner === "" || isThematicBreak(inner)) {
+      } else if (inner === "" || isThematicBreak(line)) {
         // A rule inside a quote or nested item ends blocks like an unwrapped one.
         tableOpen = false;
         paragraphOpen = false;
       } else if (row) {
         // Table rows continue without pipes.
         paragraphOpen = false;
-      } else if (previous.includes("|") && delimiterRow(inner)?.length === splitRow(previous).length) {
+      } else if (previous.includes("|") && delimiterRow(line)?.length === splitRow(previous).length) {
         // As in parseBlocks, the delimiter row must match the header's columns.
         tableOpen = true;
         tableQuotes = quotes;
         paragraphOpen = false;
       } else {
         tableOpen = false;
-        paragraphOpen = !HEADING.test(inner);
+        paragraphOpen = !HEADING.test(line);
       }
       previous = inner;
     };

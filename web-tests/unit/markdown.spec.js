@@ -185,6 +185,23 @@ test('code paths, fences in lists, URLs in emphasis and table escapes', async ({
   // A quoted rule ends the paragraph like an unwrapped one; a quoted paragraph still continues.
   expect(await html(page, '- > x\n  > ---\nOutside')).toBe('<ul><li><blockquote><p>x</p><hr></blockquote></li></ul><p>Outside</p>');
   expect(await html(page, '- > x\ncontinued')).toBe('<ul><li><blockquote><p>x</p></blockquote>continued</li></ul>');
+  // Four-space indented lines inside a list item are ordinary text in parseBlocks,
+  // so they must not close or open fences, headings, rules, or tables during list scanning.
+  expect(await html(page, '- item\n  ```\n      ```\n  still code\nOutdented')).toBe(
+    '<ul><li>item' + code('', '    ```\nstill code') + '</li></ul><p>Outdented</p>');
+  expect(await html(page, '- item\n      ```\n      not a fence\ncontinued')).toBe(
+    '<ul><li>item<br>```<br>not a fence<br>continued</li></ul>');
+  expect(await html(page, '- item\n      # not a heading\ncontinued')).toBe(
+    '<ul><li>item<br># not a heading<br>continued</li></ul>');
+  expect(await html(page, '- item\n      ---\ncontinued')).toBe(
+    '<ul><li>item<br>---<br>continued</li></ul>');
+  expect(await html(page, '- item\n      a | b\n      --- | ---\ncontinued')).toBe(
+    '<ul><li>item<br>a | b<br>--- | ---<br>continued</li></ul>');
+  // A fence indented 1-3 spaces inside a quote closes and opens as in parseBlocks.
+  expect(await html(page, '- >   ```\n  >   code\n  >   ```\n  > para\ncontinued')).toBe(
+    '<ul><li><blockquote>' + code('', 'code') + '<p>para</p></blockquote>continued</li></ul>');
+  expect(await html(page, '- > ```\n  >     ```\n  > still code\nOutdented')).toBe(
+    '<ul><li><blockquote>' + code('', '    ```\nstill code') + '</blockquote></li></ul><p>Outdented</p>');
 });
 
 test('hostile input never creates active content', async ({ page }) => {
