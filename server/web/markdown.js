@@ -255,29 +255,52 @@ function parseList(lines, start, first, depth, budget) {
         previous = "";
         return;
       }
+      // Precompute in O(n) whether any suffix of `raw` is a thematic break,
+      // avoiding repeated per-marker suffix scans on marker-heavy lines.
+      let ruleFrom = raw.length;
+      let ruleMaxStart = -1;
+      const tailChar = raw.length ? raw[raw.length - 1] : "";
+      if (!fenceOpen && (tailChar === "-" || tailChar === "*" || tailChar === "_")) {
+        let count = 0;
+        for (let pos = raw.length - 1; pos >= 0; pos -= 1) {
+          const ch = raw[pos];
+          if (ch === tailChar) {
+            count += 1;
+            if (count === 3) ruleMaxStart = pos;
+          } else if (!isSpace(ch)) break;
+          ruleFrom = pos;
+        }
+      }
       let offset = 0;
       let quotes = 0;
       let items = 0;
+      let lastWasQuote = false;
       for (;;) {
         let start = offset;
-        if (nested) {
+        if (nested && !lastWasQuote) {
           while (start < raw.length && isSpace(raw[start])) start += 1;
         } else {
           // As in parseBlocks, a line indented four or more spaces has no
           // markers. Once a nested item opens, indentation counts from its
-          // content column, which is not tracked, so markers are always read.
+          // content column, which is not tracked, so markers are always read
+          // until a quote marker re-establishes an exact column.
           let spaces = 0;
           while (spaces < 4 && raw[start + spaces] === " ") spaces += 1;
           if (spaces > 3) break;
           start += spaces;
         }
         if (start >= raw.length) break;
-        if (offset > 0 && !fenceOpen && (raw[start] === "-" || raw[start] === "*" || raw[start] === "_") && isThematicBreak(raw.slice(start))) break;
+        if (offset > 0 && ruleMaxStart >= 0 && start >= ruleFrom && start <= ruleMaxStart) break;
         CONTAINER_MARKER.lastIndex = start;
         const marker = CONTAINER_MARKER.exec(raw);
         if (!marker || !marker[0] || (fenceOpen && (marker[0][0] !== ">" || quotes === fenceQuotes))) break;
-        if (marker[0][0] === ">") quotes += 1;
-        else items += 1;
+        if (marker[0][0] === ">") {
+          quotes += 1;
+          lastWasQuote = true;
+        } else {
+          items += 1;
+          lastWasQuote = false;
+        }
         offset = CONTAINER_MARKER.lastIndex;
       }
       if (items) nested = true;
@@ -289,7 +312,7 @@ function parseList(lines, start, first, depth, budget) {
         add(content);
         return;
       }
-      const line = nested ? trimLine(raw.slice(offset)) : raw.slice(offset);
+      const line = nested && !lastWasQuote ? trimLine(raw.slice(offset)) : raw.slice(offset);
       const inner = trimLine(line);
       // As in parseBlocks, a table row keeps its container and indentation and
       // ends at a blank line or a block start.
