@@ -22,8 +22,6 @@ const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+([\s\S]*))?$/;
 const QUOTE = /^ {0,3}> ?([\s\S]*)$/;
 const ITEM = /^( {0,3})(?:([-+*])|(\d{1,9})([.)]))(?:([ \t]+)([\s\S]*))?$/;
 const TASK = /^\[([ xX])\](?:[ \t]+|$)/;
-// A list item or quote marker at a sticky position, stripped before tracking blocks.
-const CONTAINER_MARKER = /(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)|>[ \t]?/y;
 // Characters that end a bare URL: whitespace, markup and CJK punctuation.
 const URL_STOP = new Set([..."<>\"'`、。，．！？：；「」『』（）【】〈〉《》〔〕［］｛｝…‥・　"]);
 const URL_TRAILING = new Set([..."?!.,:;*_~'\")]}"]);
@@ -65,9 +63,19 @@ function stripIndent(line, count) {
 }
 
 function isThematicBreak(line) {
-  if (indentOf(line) > 3) return false;
-  const compact = line.replace(/[ \t]/g, "");
-  return compact.length >= 3 && /^[-*_]$/.test(compact[0]) && [...compact].every((char) => char === compact[0]);
+  let index = 0;
+  while (index < 4 && line[index] === " ") index += 1;
+  if (index > 3) return false;
+  while (index < line.length && isSpace(line[index])) index += 1;
+  const marker = line[index];
+  if (marker !== "-" && marker !== "*" && marker !== "_") return false;
+  let count = 0;
+  for (; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === marker) count += 1;
+    else if (!isSpace(char)) return false;
+  }
+  return count >= 3;
 }
 
 function headingText(raw = "") {
@@ -235,96 +243,130 @@ function parseList(lines, start, first, depth, budget) {
     const body = [];
     let fenceOpen = "";
     let fenceQuotes = 0;
+    let fenceNested = 0;
     let tableOpen = false;
     let tableQuotes = 0;
+    let tableNested = 0;
     let paragraphOpen = false;
     let previous = "";
-    let nested = false;
+    let prevQuotes = 0;
+    let prevNested = 0;
+    let lastBlank = false;
+    let nestedItems = [];
     // Lazy continuation is allowed only while the innermost open block is a
     // paragraph. Fences and tables are tracked through nested item and quote
-    // markers, so a block opened in a nested item also stops it. A fence ends
-    // at a matching close inside the quotes it opened in, or with those quotes;
-    // any other line, a rule or a list marker included, is code.
+    // markers up to MAX_BLOCK_DEPTH using the same QUOTE and matchItem rules
+    // as parseBlocks, so a block opened in a nested container also stops it.
+    // A fence ends at a matching close inside the containers it opened in, or
+    // when those containers end; any other line, a rule or a list marker
+    // included, is code.
     const add = (content) => {
       body.push(content);
       const raw = trimEnd(content);
-      const initial = nested ? trimLine(raw) : raw;
-      if (!fenceOpen && isThematicBreak(initial)) {
-        tableOpen = false;
-        paragraphOpen = false;
-        previous = "";
-        return;
-      }
-      // Precompute in O(n) whether any suffix of `raw` is a thematic break,
-      // avoiding repeated per-marker suffix scans on marker-heavy lines.
-      let ruleFrom = raw.length;
-      let ruleMaxStart = -1;
-      const tailChar = raw.length ? raw[raw.length - 1] : "";
-      if (!fenceOpen && (tailChar === "-" || tailChar === "*" || tailChar === "_")) {
-        let count = 0;
-        for (let pos = raw.length - 1; pos >= 0; pos -= 1) {
-          const ch = raw[pos];
-          if (ch === tailChar) {
-            count += 1;
-            if (count === 3) ruleMaxStart = pos;
-          } else if (!isSpace(ch)) break;
-          ruleFrom = pos;
-        }
-      }
-      let offset = 0;
+      let cur = raw;
       let quotes = 0;
-      let items = 0;
-      let lastWasQuote = false;
-      for (;;) {
-        let start = offset;
-        if (nested && !lastWasQuote) {
-          while (start < raw.length && isSpace(raw[start])) start += 1;
-        } else {
-          // As in parseBlocks, a line indented four or more spaces has no
-          // markers. Once a nested item opens, indentation counts from its
-          // content column, which is not tracked, so markers are always read
-          // until a quote marker re-establishes an exact column.
-          let spaces = 0;
-          while (spaces < 4 && raw[start + spaces] === " ") spaces += 1;
-          if (spaces > 3) break;
-          start += spaces;
+      let kept = 0;
+      let opened = 0;
+      // Step through already-open quote and nested-item containers in lockstep.
+      while (cur.length > 0) {
+        if (kept < nestedItems.length && nestedItems[kept].quotes === quotes) {
+          const need = nestedItems[kept].indent;
+          if (indentOf(cur) < need) break;
+          cur = cur.slice(need);
+          kept += 1;
+          continue;
         }
-        if (start >= raw.length) break;
-        if (offset > 0 && ruleMaxStart >= 0 && start >= ruleFrom && start <= ruleMaxStart) break;
-        CONTAINER_MARKER.lastIndex = start;
-        const marker = CONTAINER_MARKER.exec(raw);
-        if (!marker || !marker[0] || (fenceOpen && (marker[0][0] !== ">" || quotes === fenceQuotes))) break;
-        if (marker[0][0] === ">") {
-          quotes += 1;
-          lastWasQuote = true;
-        } else {
-          items += 1;
-          lastWasQuote = false;
-        }
-        offset = CONTAINER_MARKER.lastIndex;
+        if (depth + 1 + quotes + kept >= MAX_BLOCK_DEPTH) break;
+        if (fenceOpen && quotes === fenceQuotes) break;
+        const quoted = QUOTE.exec(cur);
+        if (!quoted) break;
+        quotes += 1;
+        cur = quoted[1];
       }
-      if (items) nested = true;
-      if (fenceOpen && quotes < fenceQuotes) {
-        // The quote has ended and its fence with it, so the line is read
-        // again as ordinary item content.
+      const blankHere = cur === "";
+      if (fenceOpen && (quotes < fenceQuotes || (!blankHere && kept < fenceNested))) {
+        // The quote or nested item has ended and its fence with it, so the
+        // line is read again as ordinary item content.
         fenceOpen = "";
+        fenceQuotes = 0;
+        fenceNested = 0;
+        nestedItems = nestedItems.slice(0, kept);
         body.pop();
         add(content);
         return;
       }
-      const line = nested && !lastWasQuote ? trimLine(raw.slice(offset)) : raw.slice(offset);
+      // Drop any nested items whose enclosing quote ended.
+      while (nestedItems.length > kept && nestedItems[nestedItems.length - 1].quotes > quotes) {
+        nestedItems.pop();
+      }
+      if (!blankHere && kept < nestedItems.length) {
+        const endsNested =
+          lastBlank ||
+          Boolean(fenceOpen) ||
+          !paragraphOpen ||
+          startsBlock(cur, depth + 1 + quotes + kept);
+        if (endsNested) nestedItems = nestedItems.slice(0, kept);
+      }
+      // Outside a fence, open any new quote or nested-item containers up to MAX_BLOCK_DEPTH.
+      if (!fenceOpen) {
+        while (cur.length > 0 && depth + 1 + quotes + kept + opened < MAX_BLOCK_DEPTH) {
+          if (isThematicBreak(cur)) break;
+          const quoted = QUOTE.exec(cur);
+          if (quoted) {
+            quotes += 1;
+            cur = quoted[1];
+            continue;
+          }
+          const sub = matchItem(cur);
+          if (!sub) break;
+          if (
+            paragraphOpen &&
+            !lastBlank &&
+            opened === 0 &&
+            quotes === prevQuotes &&
+            kept === prevNested &&
+            sub.ordered &&
+            sub.start !== 1
+          ) {
+            break;
+          }
+          nestedItems.push({ quotes, indent: sub.contentIndent });
+          opened += 1;
+          cur = sub.rest;
+        }
+      }
+      const line = cur;
       const inner = trimLine(line);
+      const activeNested = blankHere ? kept : nestedItems.length;
+      const currentDepth = depth + 1 + quotes + activeNested;
       // As in parseBlocks, a table row keeps its container and indentation and
       // ends at a blank line or a block start.
-      const row = tableOpen && quotes === tableQuotes && items === 0 && !startsBlock(line, depth + 1);
+      const row =
+        tableOpen &&
+        quotes === tableQuotes &&
+        kept === tableNested &&
+        opened === 0 &&
+        !startsBlock(line, currentDepth);
       const fence = FENCE.exec(line);
       const close = fenceOpen ? FENCE_CLOSE.exec(line) : null;
       if (fenceOpen) {
-        if (quotes === fenceQuotes && close && close[1][0] === fenceOpen[0] && close[1].length >= fenceOpen.length) fenceOpen = "";
+        if (
+          quotes === fenceQuotes &&
+          !blankHere &&
+          kept === fenceNested &&
+          close &&
+          close[1][0] === fenceOpen[0] &&
+          close[1].length >= fenceOpen.length
+        ) {
+          fenceOpen = "";
+          fenceQuotes = 0;
+          fenceNested = 0;
+        }
         paragraphOpen = false;
       } else if (fence && !(fence[2][0] === "`" && fence[3].includes("`"))) {
         fenceOpen = fence[2];
         fenceQuotes = quotes;
+        fenceNested = activeNested;
         tableOpen = false;
         paragraphOpen = false;
       } else if (inner === "" || isThematicBreak(line)) {
@@ -334,16 +376,25 @@ function parseList(lines, start, first, depth, budget) {
       } else if (row) {
         // Table rows continue without pipes.
         paragraphOpen = false;
-      } else if (previous.includes("|") && delimiterRow(line)?.length === splitRow(previous).length) {
+      } else if (
+        quotes === prevQuotes &&
+        activeNested === prevNested &&
+        previous.includes("|") &&
+        delimiterRow(line)?.length === splitRow(previous).length
+      ) {
         // As in parseBlocks, the delimiter row must match the header's columns.
         tableOpen = true;
         tableQuotes = quotes;
+        tableNested = activeNested;
         paragraphOpen = false;
       } else {
         tableOpen = false;
         paragraphOpen = !HEADING.test(line);
       }
+      lastBlank = inner === "";
       previous = inner;
+      prevQuotes = quotes;
+      prevNested = activeNested;
     };
     add(item.rest);
     let next = index + 1;
