@@ -202,6 +202,13 @@ test('code paths, fences in lists, URLs in emphasis and table escapes', async ({
     '<ul><li><blockquote>' + code('', 'code') + '<p>para</p></blockquote>continued</li></ul>');
   expect(await html(page, '- > ```\n  >     ```\n  > still code\nOutdented')).toBe(
     '<ul><li><blockquote>' + code('', '    ```\nstill code') + '</blockquote></li></ul><p>Outdented</p>');
+  // Quote-relative indentation is preserved even after a nested list marker.
+  expect(await html(page, '- - >     ```\ncontinued')).toBe(
+    '<ul><li><ul><li><blockquote><p>```</p></blockquote>continued</li></ul></li></ul>');
+  expect(await html(page, '- - >     # not a heading\ncontinued')).toBe(
+    '<ul><li><ul><li><blockquote><p># not a heading</p></blockquote>continued</li></ul></li></ul>');
+  expect(await html(page, '- - >     ---\ncontinued')).toBe(
+    '<ul><li><ul><li><blockquote><p>---</p></blockquote>continued</li></ul></li></ul>');
 });
 
 test('hostile input never creates active content', async ({ page }) => {
@@ -290,6 +297,8 @@ test('pathological replies render quickly', async ({ page }) => {
       headingSeparator: '- a\n      #' + ' '.repeat(64_000) + '\u2028x\nOutside',
       itemSeparator: '-' + ' '.repeat(64_000) + '\u2028x',
       fenceSeparator: '`'.repeat(64_000) + '\u2028x',
+      markerChain: '- '.repeat(8_000) + 'x',
+      quotedRuleChain: '- ' + '> '.repeat(4_000) + '- - -',
     };
     return Object.fromEntries(Object.entries(inputs).map(([name, text]) => {
       const started = performance.now();
