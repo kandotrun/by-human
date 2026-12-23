@@ -185,6 +185,41 @@ test('code paths, fences in lists, URLs in emphasis and table escapes', async ({
   // A quoted rule ends the paragraph like an unwrapped one; a quoted paragraph still continues.
   expect(await html(page, '- > x\n  > ---\nOutside')).toBe('<ul><li><blockquote><p>x</p><hr></blockquote></li></ul><p>Outside</p>');
   expect(await html(page, '- > x\ncontinued')).toBe('<ul><li><blockquote><p>x</p></blockquote>continued</li></ul>');
+  // Four-space indented lines inside a list item are ordinary text in parseBlocks,
+  // so they must not close or open fences, headings, rules, or tables during list scanning.
+  expect(await html(page, '- item\n  ```\n      ```\n  still code\nOutdented')).toBe(
+    '<ul><li>item' + code('', '    ```\nstill code') + '</li></ul><p>Outdented</p>');
+  expect(await html(page, '- item\n      ```\n      not a fence\ncontinued')).toBe(
+    '<ul><li>item<br>```<br>not a fence<br>continued</li></ul>');
+  expect(await html(page, '- item\n      # not a heading\ncontinued')).toBe(
+    '<ul><li>item<br># not a heading<br>continued</li></ul>');
+  expect(await html(page, '- item\n      ---\ncontinued')).toBe(
+    '<ul><li>item<br>---<br>continued</li></ul>');
+  expect(await html(page, '- item\n      a | b\n      --- | ---\ncontinued')).toBe(
+    '<ul><li>item<br>a | b<br>--- | ---<br>continued</li></ul>');
+  // A fence indented 1-3 spaces inside a quote closes and opens as in parseBlocks.
+  expect(await html(page, '- >   ```\n  >   code\n  >   ```\n  > para\ncontinued')).toBe(
+    '<ul><li><blockquote>' + code('', 'code') + '<p>para</p></blockquote>continued</li></ul>');
+  expect(await html(page, '- > ```\n  >     ```\n  > still code\nOutdented')).toBe(
+    '<ul><li><blockquote>' + code('', '    ```\nstill code') + '</blockquote></li></ul><p>Outdented</p>');
+  // Quote-relative indentation is preserved even after a nested list marker.
+  expect(await html(page, '- - >     ```\ncontinued')).toBe(
+    '<ul><li><ul><li><blockquote><p>```</p></blockquote>continued</li></ul></li></ul>');
+  expect(await html(page, '- - >     # not a heading\ncontinued')).toBe(
+    '<ul><li><ul><li><blockquote><p># not a heading</p></blockquote>continued</li></ul></li></ul>');
+  expect(await html(page, '- - >     ---\ncontinued')).toBe(
+    '<ul><li><ul><li><blockquote><p>---</p></blockquote>continued</li></ul></li></ul>');
+  // A tab directly after `>` is preserved (matching QUOTE) rather than opening a fence.
+  expect(await html(page, '- >\t ```\ncontinued')).toBe(
+    '<ul><li><blockquote><p>```</p></blockquote>continued</li></ul>');
+  // Container scanning respects MAX_BLOCK_DEPTH (16): quotes past depth 16 remain text, not a fence.
+  expect(await html(page, '- ' + '>  '.repeat(16) + '```\ncontinued')).toBe(
+    '<ul><li>' + '<blockquote>'.repeat(15) + '<p>&gt;  ```</p>' + '</blockquote>'.repeat(15) + 'continued</li></ul>');
+  // A nested list item inside a quote deducts its own contentIndent when checking fences.
+  expect(await html(page, '- > - a\n  >     ```\n  >     code\ncontinued')).toBe(
+    '<ul><li><blockquote><ul><li>a' + code('', 'code') + '</li></ul></blockquote></li></ul><p>continued</p>');
+  expect(await html(page, '- > - a\n  >       ```\ncontinued')).toBe(
+    '<ul><li><blockquote><ul><li>a<br>```</li></ul></blockquote>continued</li></ul>');
 });
 
 test('hostile input never creates active content', async ({ page }) => {
@@ -246,6 +281,31 @@ test('every prefix of a streaming reply renders and the result is stable', async
   expect(result.first).toContain('<th data-align="center">予定</th>');
 });
 
+test('fences in nested list containers end where the block parser ends them', async ({ page }) => {
+  // A blank line ends the quoted fence but not the enclosing nested items.
+  for (const input of ['- - > ```\n\n      ```\nOutside', '- - > ```\n  \n      ```\nOutside']) {
+    const output = await html(page, input);
+    expect(output, input).toMatch(/<\/ul><\/li><\/ul><p>Outside<\/p>$/);
+  }
+  // A line indented less than a nested item continues its paragraph lazily
+  // and is then read by the items inside it, where it opens a fence.
+  const lazy = await html(page, '- x\n     - - x\n      ```\nOutside');
+  expect(lazy).toMatch(/<\/ul><\/li><\/ul><\/li><\/ul><p>Outside<\/p>$/);
+  // Lazy text under a nested item still belongs to the item.
+  expect(await html(page, '- x\n   - y\n lazy\nOutside')).toBe('<ul><li>x<ul><li>y<br>lazy<br>Outside</li></ul></li></ul>');
+});
+
+test('table detection in list items needs a paragraph header in the same item', async ({ page }) => {
+  // A delimiter row that opens a sibling item, or follows a heading, is no table delimiter,
+  // so the next line stays a lazy paragraph continuation inside the item.
+  expect(await html(page, '- - a | b\n  - --- | ---\ncontinued')).toBe(
+    '<ul><li><ul><li>a | b</li><li>--- | ---<br>continued</li></ul></li></ul>',
+  );
+  expect(await html(page, '- # a | b\n  --- | ---\ncontinued')).toBe('<ul><li><h1>a | b</h1>--- | ---<br>continued</li></ul>');
+  // A real table header inside an item still ends lazy continuation.
+  expect(await html(page, '- a | b\n  --- | ---\n  x | y\nOutside')).toMatch(/<\/table><\/div><\/li><\/ul><p>Outside<\/p>$/);
+});
+
 test('pathological replies render quickly', async ({ page }) => {
   const timings = await page.evaluate(() => {
     const inputs = {
@@ -273,6 +333,8 @@ test('pathological replies render quickly', async ({ page }) => {
       headingSeparator: '- a\n      #' + ' '.repeat(64_000) + '\u2028x\nOutside',
       itemSeparator: '-' + ' '.repeat(64_000) + '\u2028x',
       fenceSeparator: '`'.repeat(64_000) + '\u2028x',
+      markerChain: '- '.repeat(8_000) + 'x',
+      quotedRuleChain: '- ' + '> '.repeat(4_000) + '- - -',
     };
     return Object.fromEntries(Object.entries(inputs).map(([name, text]) => {
       const started = performance.now();
