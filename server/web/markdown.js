@@ -393,6 +393,8 @@ function parseList(lines, start, first, depth, budget) {
         // Table rows continue without pipes.
         paragraphOpen = false;
       } else if (
+        paragraphOpen &&
+        opened === 0 &&
         quotes === prevQuotes &&
         activeNested === prevNested &&
         previous.includes("|") &&
