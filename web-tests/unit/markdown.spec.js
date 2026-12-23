@@ -281,6 +281,20 @@ test('every prefix of a streaming reply renders and the result is stable', async
   expect(result.first).toContain('<th data-align="center">予定</th>');
 });
 
+test('fences in nested list containers end where the block parser ends them', async ({ page }) => {
+  // A blank line ends the quoted fence but not the enclosing nested items.
+  for (const input of ['- - > ```\n\n      ```\nOutside', '- - > ```\n  \n      ```\nOutside']) {
+    const output = await html(page, input);
+    expect(output, input).toMatch(/<\/ul><\/li><\/ul><p>Outside<\/p>$/);
+  }
+  // A line indented less than a nested item continues its paragraph lazily
+  // and is then read by the items inside it, where it opens a fence.
+  const lazy = await html(page, '- x\n     - - x\n      ```\nOutside');
+  expect(lazy).toMatch(/<\/ul><\/li><\/ul><\/li><\/ul><p>Outside<\/p>$/);
+  // Lazy text under a nested item still belongs to the item.
+  expect(await html(page, '- x\n   - y\n lazy\nOutside')).toBe('<ul><li>x<ul><li>y<br>lazy<br>Outside</li></ul></li></ul>');
+});
+
 test('pathological replies render quickly', async ({ page }) => {
   const timings = await page.evaluate(() => {
     const inputs = {

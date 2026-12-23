@@ -56,6 +56,13 @@ function indentOf(line) {
   return index;
 }
 
+// Whether the line starts with at least `count` spaces, without scanning
+// the rest of a deeply indented line.
+function hasIndent(line, count) {
+  for (let index = 0; index < count; index += 1) if (line[index] !== " ") return false;
+  return true;
+}
+
 function stripIndent(line, count) {
   let index = 0;
   while (index < count && line[index] === " ") index += 1;
@@ -271,7 +278,14 @@ function parseList(lines, start, first, depth, budget) {
       while (cur.length > 0) {
         if (kept < nestedItems.length && nestedItems[kept].quotes === quotes) {
           const need = nestedItems[kept].indent;
-          if (indentOf(cur) < need) break;
+          if (!hasIndent(cur, need)) {
+            // As in parseList, a paragraph line indented less than a nested
+            // item still continues lazily, and is handed unchanged to the
+            // items inside it.
+            if (!paragraphOpen || lastBlank || fenceOpen || startsBlock(cur, depth + 1 + quotes + kept)) break;
+            kept += 1;
+            continue;
+          }
           cur = cur.slice(need);
           kept += 1;
           continue;
@@ -283,6 +297,8 @@ function parseList(lines, start, first, depth, budget) {
         quotes += 1;
         cur = quoted[1];
       }
+      // A blank line ends quotes but not the list items around them.
+      if (raw === "") while (kept < nestedItems.length && nestedItems[kept].quotes === 0) kept += 1;
       const blankHere = cur === "";
       if (fenceOpen && (quotes < fenceQuotes || (!blankHere && kept < fenceNested))) {
         // The quote or nested item has ended and its fence with it, so the
