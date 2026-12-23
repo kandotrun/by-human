@@ -295,6 +295,17 @@ test('fences in nested list containers end where the block parser ends them', as
   expect(await html(page, '- x\n   - y\n lazy\nOutside')).toBe('<ul><li>x<ul><li>y<br>lazy<br>Outside</li></ul></li></ul>');
 });
 
+test('table detection in list items needs a paragraph header in the same item', async ({ page }) => {
+  // A delimiter row that opens a sibling item, or follows a heading, is no table delimiter,
+  // so the next line stays a lazy paragraph continuation inside the item.
+  expect(await html(page, '- - a | b\n  - --- | ---\ncontinued')).toBe(
+    '<ul><li><ul><li>a | b</li><li>--- | ---<br>continued</li></ul></li></ul>',
+  );
+  expect(await html(page, '- # a | b\n  --- | ---\ncontinued')).toBe('<ul><li><h1>a | b</h1>--- | ---<br>continued</li></ul>');
+  // A real table header inside an item still ends lazy continuation.
+  expect(await html(page, '- a | b\n  --- | ---\n  x | y\nOutside')).toMatch(/<\/table><\/div><\/li><\/ul><p>Outside<\/p>$/);
+});
+
 test('pathological replies render quickly', async ({ page }) => {
   const timings = await page.evaluate(() => {
     const inputs = {
