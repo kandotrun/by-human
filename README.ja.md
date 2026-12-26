@@ -302,7 +302,7 @@ Linuxでは`npx playwright install --with-deps chromium`にすると、Chromium�
 
 ## 📄 ライセンスとクレジット
 
-このリポジトリには、まだライセンスがありません。
+by-humanは[MITライセンス](LICENSE)で公開しています。`by-human-app/`にある第三者のファイルには、それぞれの条件が適用されます。詳しくは[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)をご覧ください。
 
 by-humanは[Pi Agent Core](https://github.com/earendil-works/pi/blob/main/packages/agent/README.md)を設計の参考にしており、MCPクライアントには[公式のRust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk)を使っています。by-humanは独立したプロジェクトで、OpenAIとは関係ありません。
 
